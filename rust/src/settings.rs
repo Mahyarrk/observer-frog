@@ -233,6 +233,13 @@ fn rebuild_sink(old: &[String], kind: &str, fields: &serde_json::Value) -> Vec<S
         .or_else(|| get("use_proxy"))
         .unwrap_or_else(|| "false".to_string());
     out.push(format!("use_proxy = {proxy}"));
+    // Written only when set, so a node that never uses a proxy keeps a clean config file.
+    for key in ["http_proxy", "socks_proxy"] {
+        let v = str_of(key).or_else(|| get(key)).unwrap_or_else(|| "\"\"".into());
+        if v != "\"\"" {
+            out.push(format!("{key} = {v}"));
+        }
+    }
     out
 }
 
@@ -828,5 +835,46 @@ mod tests {
         let service_at = after.find("[service]").unwrap();
         let key_at = after.find("report_port").unwrap();
         assert!(key_at > serve_at && key_at < service_at, "key landed in the wrong section: {after}");
+    }
+}
+
+#[cfg(test)]
+mod proxy_roundtrip_tests {
+    use super::*;
+
+    #[test]
+    fn a_saved_proxy_endpoint_survives_a_rewrite_and_a_reload() {
+        let cfg = "[[sink]]\ntype = \"ntfy\"\nenabled = true\nurl = \"https://ntfy.example\"\ntopic = \"t\"\n";
+        let fields = serde_json::json!({
+            "enabled": true,
+            "use_proxy": true,
+            "http_proxy": "192.0.2.10:8080",
+            "socks_proxy": "192.0.2.10:1080",
+        });
+        let out = write_sink(cfg, "ntfy", &fields);
+        assert!(out.contains("use_proxy = true"), "{out}");
+        assert!(out.contains("http_proxy = \"192.0.2.10:8080\""), "{out}");
+        assert!(out.contains("socks_proxy = \"192.0.2.10:1080\""), "{out}");
+
+        // And it must read back through the real parser, or the GUI would show an empty box.
+        let dir = std::env::temp_dir().join(format!("of-proxy-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("config.toml");
+        std::fs::write(&p, format!("{out}\n")).unwrap();
+        let loaded = crate::config::load(Some(&p)).unwrap();
+        let s = &loaded.sinks[0];
+        assert!(s.use_proxy);
+        assert_eq!(s.http_proxy, "192.0.2.10:8080");
+        assert_eq!(s.socks_proxy, "192.0.2.10:1080");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_unused_proxy_leaves_the_block_clean() {
+        let cfg = "[[sink]]\ntype = \"ntfy\"\nenabled = true\nurl = \"https://ntfy.example\"\ntopic = \"t\"\n";
+        let out = write_sink(cfg, "ntfy", &serde_json::json!({ "enabled": true, "use_proxy": false }));
+        assert!(!out.contains("http_proxy"), "{out}");
+        assert!(!out.contains("socks_proxy"), "{out}");
+        assert!(out.contains("use_proxy = false"), "{out}");
     }
 }

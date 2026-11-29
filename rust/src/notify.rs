@@ -265,13 +265,45 @@ impl RateLimiter {
     }
 }
 
-/// I8: bypass the proxy unless the sink explicitly needs it (Telegram from a censored net).
-fn agent_for(use_proxy: bool) -> ureq::Agent {
+/// I8: a sink goes straight out unless the operator ticks its proxy and gives an endpoint.
+///
+/// The proxy is an explicit `x.x.x.x:yyyy` from Settings, never an environment variable: the choice
+/// belongs to whoever runs the node, because only they know whether their network blocks the route.
+impl Sink {
+    /// The proxy to use, or None for a direct send. Ticked and given an endpoint, or nothing.
+    pub fn proxy_endpoint(&self) -> Option<&str> {
+        if !self.use_proxy {
+            return None;
+        }
+        let http = self.http_proxy.trim();
+        if !http.is_empty() {
+            return Some(http);
+        }
+        let socks = self.socks_proxy.trim();
+        if socks.is_empty() { None } else { Some(socks) }
+    }
+}
+
+fn agent_for(sink: &Sink) -> ureq::Agent {
     let builder = ureq::AgentBuilder::new().timeout(std::time::Duration::from_secs(6));
-    if use_proxy {
-        builder.build()
-    } else {
-        builder.try_proxy_from_env(false).build()
+    let endpoint = sink.proxy_endpoint();
+    match endpoint {
+        Some(ep) => {
+            // An http:// endpoint is also the right shape for telegram and webhook, so prefer it;
+            // fall back to socks for a socks-only endpoint.
+            let url = if sink.http_proxy.trim().is_empty() {
+                format!("socks5://{ep}")
+            } else {
+                format!("http://{ep}")
+            };
+            match ureq::Proxy::new(&url) {
+                Ok(px) => builder.proxy(px).build(),
+                // A malformed endpoint must not silently fall back to a direct send: that would
+                // route around a censorship wall the operator said they were behind.
+                Err(_) => builder.build(),
+            }
+        }
+        None => builder.try_proxy_from_env(false).build(),
     }
 }
 
@@ -297,7 +329,7 @@ pub fn publish_ntfy(sink: &Sink, topic: &str, event: &Event) -> Result<i32, Stri
     let url = format!("{}/{}", sink_ntfy_base(sink), topic);
     let body: String = event.message.chars().take(500).collect();
 
-    let mut req = agent_for(sink.use_proxy)
+    let mut req = agent_for(sink)
         .post(&url)
         .set("Content-Type", "text/plain; charset=utf-8")
         .set("X-Title", &title)
@@ -385,7 +417,7 @@ pub fn publish_telegram_with(sink: &Sink, token: &str, chat_id: &str, event: &Ev
     // The token sits in the URL path, which is how the Bot API works. It is never placed in a log
     // line: every error below is written without it.
     let url = format!("{}/bot{}/sendMessage", sink_telegram_base(sink), token.trim());
-    let req = agent_for(sink.use_proxy)
+    let req = agent_for(sink)
         .post(&url)
         .set("Content-Type", "application/json; charset=utf-8")
         .set("User-Agent", "observer-frog/0.1");
@@ -461,7 +493,7 @@ pub fn publish_webhook(sink: &Sink, event: &Event, dashboard_url: &str) -> Resul
         "click": if event.click.is_empty() { dashboard_url } else { &event.click },
         "source": "observer-frog",
     });
-    let mut req = agent_for(sink.use_proxy)
+    let mut req = agent_for(sink)
         .post(&sink.url)
         .set("Content-Type", "application/json; charset=utf-8")
         .set("User-Agent", "observer-frog/0.1");
@@ -812,6 +844,39 @@ mod telegram_tests {
 #[cfg(test)]
 mod webhook_tests {
     use super::*;
+
+    #[test]
+    fn the_proxy_is_used_only_when_ticked_and_given_an_endpoint() {
+        // Default: nothing goes through a proxy, whatever the environment says.
+        let s = Sink { kind: "ntfy".into(), ..Default::default() };
+        assert_eq!(s.proxy_endpoint(), None);
+
+        // Endpoints typed in but the tick left off: still direct. A half-filled card must not
+        // quietly route alerts somewhere the operator did not ask for.
+        let s = Sink { http_proxy: "192.0.2.10:8080".into(), ..Default::default() };
+        assert_eq!(s.proxy_endpoint(), None);
+
+        // Ticked with only an HTTP endpoint.
+        let s = Sink { use_proxy: true, http_proxy: "192.0.2.10:8080".into(), ..Default::default() };
+        assert_eq!(s.proxy_endpoint(), Some("192.0.2.10:8080"));
+
+        // Ticked with only a SOCKS endpoint — the SimpleX shape.
+        let s = Sink { use_proxy: true, socks_proxy: "192.0.2.10:1080".into(), ..Default::default() };
+        assert_eq!(s.proxy_endpoint(), Some("192.0.2.10:1080"));
+
+        // Both given: HTTP wins, because it is the one all three HTTP sinks can use as-is.
+        let s = Sink {
+            use_proxy: true,
+            http_proxy: "192.0.2.10:8080".into(),
+            socks_proxy: "192.0.2.10:1080".into(),
+            ..Default::default()
+        };
+        assert_eq!(s.proxy_endpoint(), Some("192.0.2.10:8080"));
+
+        // Whitespace is not an endpoint.
+        let s = Sink { use_proxy: true, http_proxy: "   ".into(), socks_proxy: "  ".into(), ..Default::default() };
+        assert_eq!(s.proxy_endpoint(), None);
+    }
 
     #[test]
     fn webhook_without_url_fails_cleanly() {

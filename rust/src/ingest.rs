@@ -279,6 +279,8 @@ pub fn alerts_for(cfg: &crate::config::Config) -> Value {
                 "url": s.url,
                 "topic": s.topic,
                 "use_proxy": s.use_proxy,
+                "http_proxy": s.http_proxy,
+                "socks_proxy": s.socks_proxy,
             })
         })
         .collect();
@@ -421,12 +423,14 @@ mod tests {
                 url: "https://ntfy.example".into(), topic: "frog".into(),
                 chat_id: String::new(),
                 token_env: "OF_NTFY_TOKEN".into(), use_proxy: false,
+                socks_proxy: String::new(), http_proxy: String::new(),
             },
             crate::config::Sink {
                 kind: "webhook".into(), enabled: false,
                 url: "https://hooks.example".into(), topic: String::new(),
                 chat_id: String::new(),
                 token_env: String::new(), use_proxy: true,
+                socks_proxy: String::new(), http_proxy: String::new(),
             },
         ];
         let v = alerts_for(&cfg);

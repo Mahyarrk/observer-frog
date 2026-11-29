@@ -1255,6 +1255,8 @@ fn route(
                     "chat_id": s.chat_id,
                     "token_env": s.token_env,
                     "use_proxy": s.use_proxy,
+                    "http_proxy": s.http_proxy,
+                    "socks_proxy": s.socks_proxy,
                 })).collect::<Vec<_>>(),
                 })), false)
                 }

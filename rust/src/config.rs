@@ -85,7 +85,13 @@ pub struct Sink {
     /// into the other would be a lie in the config file.
     pub chat_id: String,
     pub token_env: String,
+    /// Off means this route goes straight out, which is the default on purpose: an alert routed
+    /// through the tunnel it is watching goes silent during exactly the outage that matters (I8).
     pub use_proxy: bool,
+    /// `x.x.x.x:yyyy`, used by SimpleX, which speaks SOCKS5 and nothing else.
+    pub socks_proxy: String,
+    /// `x.x.x.x:yyyy`, for the HTTP sinks (ntfy, webhook, telegram).
+    pub http_proxy: String,
 }
 
 #[derive(Debug, Clone)]
@@ -329,6 +335,8 @@ fn as_sink(raw: &toml::Table, where_: &str) -> Result<Sink, ConfigError> {
         chat_id: str_of(raw.get("chat_id")),
         token_env: str_of(raw.get("token_env")),
         use_proxy: bool_of(raw.get("use_proxy"), false),
+        socks_proxy: str_of(raw.get("socks_proxy")),
+        http_proxy: str_of(raw.get("http_proxy")),
     })
 }
 
