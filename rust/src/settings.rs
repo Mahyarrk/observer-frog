@@ -223,6 +223,10 @@ fn rebuild_sink(old: &[String], kind: &str, fields: &serde_json::Value) -> Vec<S
     if kind == "ntfy" {
         out.push(format!("topic = {}", str_of("topic").or_else(|| get("topic")).unwrap_or_else(|| "\"\"".into())));
     }
+    // Only telegram addresses a chat. Same rule: no empty keys in a block that cannot use them.
+    if kind == "telegram" {
+        out.push(format!("chat_id = {}", str_of("chat_id").or_else(|| get("chat_id")).unwrap_or_else(|| "\"\"".into())));
+    }
     let token = str_of("token_env").or_else(|| get("token_env")).unwrap_or_else(|| "\"\"".into());
     out.push(format!("token_env = {token}"));
     let proxy = bool_of("use_proxy")

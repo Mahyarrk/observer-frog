@@ -9,7 +9,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 pub const PROBES: &[&str] = &["http", "tcp", "process", "file_age", "file_json"];
-pub const SINK_TYPES: &[&str] = &["ntfy", "webhook"];
+pub const SINK_TYPES: &[&str] = &["ntfy", "webhook", "telegram"];
 
 /// The poll interval is bounded because the dead man's switch uses a fixed 300 s threshold. A 10
 /// minute interval would mean the switch fires during normal operation, and a 5 second one would
@@ -78,6 +78,12 @@ pub struct Sink {
     pub enabled: bool,
     pub url: String,
     pub topic: String,
+    /// Where a Telegram message goes: a chat id, or `@channelname`.
+    ///
+    /// Its own field rather than a reused `topic` because the two mean different things — a topic is
+    /// a name on an ntfy server, a chat id is a numeric address inside Telegram — and writing one
+    /// into the other would be a lie in the config file.
+    pub chat_id: String,
     pub token_env: String,
     pub use_proxy: bool,
 }
@@ -320,6 +326,7 @@ fn as_sink(raw: &toml::Table, where_: &str) -> Result<Sink, ConfigError> {
         enabled: bool_of(raw.get("enabled"), true),
         url: str_of(raw.get("url")),
         topic: str_of(raw.get("topic")),
+        chat_id: str_of(raw.get("chat_id")),
         token_env: str_of(raw.get("token_env")),
         use_proxy: bool_of(raw.get("use_proxy"), false),
     })

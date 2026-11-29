@@ -277,6 +277,11 @@ impl App {
             if let Some(n) = self.notifier.lock().unwrap().as_mut() {
                 if !changes.is_empty() {
                     n.submit(&changes);
+                    // The background wave flushes; this path did not, so a transition seen by a
+                    // manual refresh was queued and then sat in the digest until the next scheduled
+                    // wave happened to flush it. Every other caller of `submit` pairs it with a
+                    // flush, and an event sitting in a buffer is not a notification.
+                    n.flush(None);
                 }
             }
             self.set_snapshot(rows, ts);
@@ -1085,18 +1090,32 @@ fn route(
                     crate::notify::publish_ntfy(&sink, &topic, &event)
                 }
                 "webhook" => crate::notify::publish_webhook(&sink, &event, ""),
+                "telegram" => {
+                    // Same default as an ntfy topic: an obvious placeholder rather than a silent
+                    // no-op, so a test that was never configured says so.
+                    let chat = if sink.chat_id.is_empty() { "".to_string() } else { sink.chat_id.clone() };
+                    crate::notify::publish_telegram(&sink, &chat, &event)
+                }
                 other => Err(format!("unknown route {other:?}")),
             };
             match result {
                 Ok(code) => (200, json_ct, json_bytes(&json!({
-                    // Honest about what the answer proves. A 200 means the server took the message;
-                    // nothing here can know whether a device is subscribed, and a person reading
-                    // "delivered" would assume their phone buzzed.
+                    // Honest about what the answer proves, in each route's own terms. A 200 means the
+                    // far end took the message; nothing here can know whether a device showed it, and
+                    // a person reading "delivered" would assume their phone buzzed.
                     "ok": true,
                     "accepted": true,
-                    "detail": format!(
-                        "the server accepted it ({code}). If nothing appeared on your phone, check that the topic matches what your app is subscribed to."
-                    ),
+                    "detail": match sink.kind.as_str() {
+                        "telegram" => format!(
+                            "Telegram accepted it ({code}). If nothing arrived, check that the chat id is the conversation you are looking at."
+                        ),
+                        "webhook" => format!(
+                            "the receiver answered {code}. Whether it did anything with it is up to the receiver."
+                        ),
+                        _ => format!(
+                            "the server accepted it ({code}). If nothing appeared on your phone, check that the topic matches what your app is subscribed to."
+                        ),
+                    },
                 })), false),
                 Err(e) => (502, json_ct, json_bytes(&json!({"ok": false, "error": e})), false),
             }
@@ -1176,6 +1195,7 @@ fn route(
                     "enabled": s.enabled,
                     "url": s.url,
                     "topic": s.topic,
+                    "chat_id": s.chat_id,
                     "token_env": s.token_env,
                     "use_proxy": s.use_proxy,
                 })).collect::<Vec<_>>(),

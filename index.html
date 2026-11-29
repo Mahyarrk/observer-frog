@@ -2540,7 +2540,7 @@
       const API_BASE = (window.location.pathname.replace(/\/$/, '') || '');
       // Bump on every shell change. Declared before first use: a `const` referenced above its
       // declaration throws a TDZ error and takes the whole script down (it did).
-      const BUILD = 'of-63';
+      const BUILD = 'of-65';
       // Show the address actually in use, not a baked-in host.
       (function () {
         const el = document.getElementById('brand-url');
@@ -3868,6 +3868,8 @@
       const ROUTES = [
         { kind: 'ntfy', label: 'ntfy', topic: true,
           hint: 'Point this at an ntfy server you run. Leave the address empty to use ntfy.sh, which needs the internet and sends your service names to a third party.' },
+        { kind: 'telegram', label: 'Telegram', topic: false, chat: true,
+          hint: 'A bot you created with @BotFather. Create it, press Start in the bot, then find your chat id at api.telegram.org/bot&lt;token&gt;/getUpdates.' },
         { kind: 'webhook', label: 'Webhook', topic: false,
           hint: 'Any URL that accepts a JSON POST. The body carries the title, the message, the priority and the head name.' },
       ];
@@ -3899,6 +3901,15 @@
                 <input type="text" id="${id}-topic" spellcheck="false"${dis}
                   placeholder="observer-frog" value="${cfg ? String(cfg.topic || '').replace(/"/g, '&quot;') : ''}" />
               </label>` : ''}
+              ${route.chat ? `<label class="settings-field">
+                <span>Chat ID</span>
+                <input type="text" id="${id}-chat_id" spellcheck="false"${dis}
+                  placeholder="123456789 or @channelname" value="${cfg ? String(cfg.chat_id || '').replace(/"/g, '&quot;') : ''}" />
+              </label>
+              <p class="settings-hint">
+                A bot cannot start a conversation. Open the bot and press Start first, then copy the
+                number from getUpdates — until you do, every message is refused.
+              </p>` : ''}
               <label class="settings-field">
                 <span>Token environment variable (optional)</span>
                 <input type="text" id="${id}-token" spellcheck="false"${dis}
@@ -4033,6 +4044,7 @@
                 enabled: tick('enabled'),
                 url: val('url'),
                 topic: route.topic ? val('topic') : '',
+                chat_id: route.chat ? val('chat_id') : '',
                 token_env: val('token'),
                 use_proxy: tick('proxy'),
               },
