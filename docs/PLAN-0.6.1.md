@@ -23,7 +23,7 @@ touch running systems and one of them can break the laptop's proxy path.
 Measured, not assumed:
 
 ```
-host       my-node-id            the Atom x5-Z8350 2-in-1, not the Surface
+host       <hostname>         the Atom x5-Z8350 2-in-1, not the Surface
 cpu        Intel Atom x5-Z8350 @ 1.44GHz    4 cores
 os         Ubuntu 26.04.1 LTS               kernel 7.0.0-30-generic
 arch       x86_64
@@ -156,7 +156,7 @@ to the live head, distinct node id, own interval. Then check:
 - both nodes in `nodes`, each with its own `last_seen_ts`
 - `service_state` keeps them separate; one node's silence does not grey the other
 - the dashboard lists two and the selector switches between them
-- silence detection is per-node: stopping the scratch tail must not mark `mac-box` stale
+- silence detection is per-node: stopping the scratch tail must not mark the remaining tail stale
 - the scratch tail's dead man's switch does not fire on the first tail's behalf
 
 The last one is the one I expect to find something in.

@@ -61,12 +61,16 @@ and removal.
 
 ## Notifications
 
-The head can tell you when something goes down, through an ntfy server you run or any URL that takes
+The head can tell you when something goes down, through an ntfy server you run, a Telegram bot you
+created with @BotFather, or any URL that takes
 a JSON POST. Both live in Settings, on the Notifications tab, and both work the same way: a tick, an
 address, and a test button that sends a real message so you find out now rather than during an outage.
 
 A machine that reports to a head also notices when that head stops answering, and says so once. That
 is the one failure a head cannot report about itself.
+
+Thirty days of uptime and latency are drawn per service from an hourly rollup, with gaps drawn as
+gaps rather than filled in.
 
 Details and the config it writes: **[docs/GUIDE.md](docs/GUIDE.md#notifications)**.
 
