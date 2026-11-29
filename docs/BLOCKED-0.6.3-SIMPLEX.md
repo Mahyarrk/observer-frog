@@ -1,73 +1,83 @@
-# SimpleX is blocked by the network, not by the code
+# SimpleX works — through a SOCKS proxy, not directly
 
-SimpleX can't be built for now: on this network no SMP relay will process a single command. It is
-worth writing down precisely, because the failure looks like a bug in our code and is not.
+**Verdict: usable.** The direct path is blocked on this network; through a SOCKS5 proxy the bot
+created a real address. 0.6.3 is buildable.
 
-## What we can and cannot control
+## The shortest version
 
-Two different ports get confused in this discussion, so, first:
+`simplex-chat` needs a SOCKS5 proxy that offers **username/password** authentication. Direct SMP
+connections are dropped by this network. Point it at such a proxy and it works:
+
+```bash
+simplex-chat -d <dir> -p 5225 --socks-proxy 127.0.0.1:<port> -s "smp://<key>@smp4.simplex.im"
+```
+
+## Two ports that get confused
 
 | Port | Whose | Changeable |
 |---|---|---|
 | `-p/--chat-server-port` | ours — the local WebSocket the observer talks to | yes, our flag |
 | `5223` on `smp*.simplex.im` | the relay's own listening port | no — not ours to change |
 
-`--smp-web-port` exists for networks that block 5223. Here 5223 is fine, so it is not needed.
+`--smp-web-port` moves relays to 443 for networks that block 5223. Not needed once a proxy is in play.
 
-## The evidence
+## Why an ordinary proxy will not do
 
-The CLI's own log, with a clearnet-only broker:
+A proxy offering **method 0 (no auth) only** fails outright:
 
 ```
-16:35:42  A (1) --> smp4.simplex.im : NEW
-16:35:44  Agent connected to smp4.simplex.im (user 1)
-16:35:51  A (1) <-- smp4.simplex.im : BROKER {brokerErr = TIMEOUT}
+connectError: "cannot connect with no socks method of authentication
+  at Network/Socks5.hs:87:44 in socks-0.6.1"
 ```
 
-Established by direct test, on the laptop and again on the Mac (different uplink):
+SimpleX does not use SOCKS auth as a login. It sends a **random per-connection value as an isolation
+key**, with an empty password — observed on the wire:
 
-- TCP to six relays on 5223 — open
-- TLS with SNI — reaches the genuine `CN=SMP server CA, O=SimpleX`
-- SMP server handshake — **16384 bytes arrive, including a complete 1936-byte content block**
-- A `PING` sent immediately afterwards — **no reply, ever. The socket stays open and nothing comes back**
-- Same result on all six relays, and on port 443
-- `--tcp-timeout 30`, a longer timeout, changed nothing
-- `serviceCerts` / `--host-mode public` — same failure; onion is not involved
-- The installed CLI v7.1.5.0 **is the current release**, so this is not version drift
+```
+auth attempt user=b'XMA24QVjFTYT+u3XfWs1M17gXa+aTWBLKh/jDgYv6Jo=' pass=b''
+```
 
-So: everything the server says reaches us; nothing we say reaches the server.
+So the proxy must offer method 2 and accept *any* credentials. One that validates logins strictly is
+not required; one that ignores them is what SimpleX expects.
 
-## Why that rules out the code
+## What was established along the way
 
-In `simplexmq`'s `Server.hs`, `NEW` is handled directly by `processCommand`:
+Six relays (smp4/6/8/11/12/14), both ports, from two machines on different uplinks:
+
+- TCP and TLS always succeed, reaching the genuine `CN=SMP server CA, O=SimpleX`
+- The SMP server handshake always arrives — 16384 bytes, complete 1936-byte content block
+- Commands sent directly afterwards get no reply to a handshake-only test client — **expected, and it
+  proves nothing**: unsigned transmissions are discarded by design without an AUTH key
+- The official CLI v7.1.5 (the current release) connects, logs `NEW`, then reports `BROKER TIMEOUT`
+- Through a SOCKS5 that accepts auth, the **same CLI creates an address successfully**
+
+## Why the direct failure is the network and not the client
+
+`simplexmq`'s `Server.hs` handles `NEW` directly by `processCommand` — no concurrency slot, no
+server-side wait:
 
 ```haskell
 Cmd SCreator (NEW nqr@NewQueueReq {auth_}) ->
   response <$> ifM allowNew (createQueue nqr) (pure (corrId, entId, ERR AUTH))
 ```
 
-There is no concurrency slot and no server-side wait on this path — the `forkCmd`/`maxClientCmdWait`
-timeout belongs to proxied commands and name resolution. So a server that received `NEW` would answer
-`OK`, `ERR AUTH` or `ERR SYNTAX`. It answers nothing at all because it never saw it.
+A server that received `NEW` would answer `OK`, `ERR AUTH` or `ERR SYNTAX`. Silence means the
+connection never carried it — consistent with the network dropping direct SMP, and with a proxy
+fixing it. The `forkCmd`/`maxClientCmdWait` timeout is for proxied commands and name resolution, not
+this path.
 
-A client-side theory would also have to explain why a hand-written client sending a nine-byte `PING`
-gets the same silence as the official v7.1.5 CLI.
+## Removing the onion from the broker
 
-## The one tested workaround that would tell us more
+Pass the server key with the clearnet hostname only:
 
-`--smp-web-port` moves relays to 443, which looks like a path around whatever is dropping the
-outbound payload. In testing it did **not** help (the 443 handshake returned 0 bytes and the command
-was silent), so this network blocks it on both ports.
+```
+-s "smp://<server-key>@smp4.simplex.im"
+```
 
-## What would have to change for this to work
+Confirmed: the resulting `brokerAddress` carries no `.onion`. The onion comes from the server's own
+published address document, not from a flag.
 
-Either the network stops dropping outbound SMP payloads, or the bot talks to a relay over a transport
-this network does not interfere with. There is no code change in the observer that fixes it, which is
-why 0.6.3 stays blocked rather than being worked around.
-
-## If it is revisited
-
-Two things are settled and should not be re-argued:
+## Two decisions that are settled
 
 - **The observer owns the bot instance** — it creates the database in its own state directory and
   supervises `simplex-chat` as a child, with attach-only as the escape hatch. A personal SimpleX
@@ -76,11 +86,8 @@ Two things are settled and should not be re-argued:
 - **The user installs the binary** (option 1). The observer detects it on `PATH` and refuses with the
   exact command rather than downloading and executing an 87 MB Haskell binary itself.
 
-An onion-free broker is straightforward if ever needed — pass the server key with the clearnet
-hostname only, no `.onion`:
+## Consequence for the build
 
-```
--s "smp://<server-key>@smp4.simplex.im"
-```
-
-Confirmed: the resulting `brokerAddress` carries no onion host. It does not fix the command drop.
+The observer must be able to pass `--socks-proxy`, so this sink needs a proxy setting the others do
+not have. That is a real difference from ntfy, webhook and telegram — all of which are plain HTTP
+POSTs — and it is the one thing this version adds to the config schema.
