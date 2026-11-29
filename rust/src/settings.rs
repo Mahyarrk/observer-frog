@@ -456,6 +456,90 @@ pub fn remove_service(path: &Path, id: &str) -> Result<(), String> {
     Err(format!("no such service {id:?}"))
 }
 
+/// Set a `[[service]]` block's display name.
+///
+/// An empty name deletes the key rather than writing `name = ""`, so clearing it leaves the file as
+/// clean as a freshly added block and the card falls back to the id.
+///
+/// The id is the identity and is never touched: it is what the ignore table, the database and every
+/// report key on. Renaming the id would orphan that history.
+pub fn rename_service(path: &Path, id: &str, name: &str) -> Result<String, String> {
+    let text = std::fs::read_to_string(path).unwrap_or_default();
+    let name = name.trim();
+    let lines: Vec<&str> = text.lines().collect();
+    let headers: Vec<usize> = lines
+        .iter()
+        .enumerate()
+        .filter(|(_, l)| l.trim().starts_with('['))
+        .map(|(i, _)| i)
+        .collect();
+
+    for (n, &start) in headers.iter().enumerate() {
+        if lines[start].trim() != "[[service]]" {
+            continue;
+        }
+        let end = headers.get(n + 1).copied().unwrap_or(lines.len());
+        let block_id = lines[start..end]
+            .iter()
+            .find_map(|l| {
+                let t = l.trim();
+                t.strip_prefix("id")
+                    .and_then(|r| r.trim().strip_prefix('='))
+                    .map(|v| v.trim().trim_matches('"').to_string())
+            })
+            .unwrap_or_default();
+        if block_id != id {
+            continue;
+        }
+
+        // Whether this block already carries a name decides everything: replacing in place and
+        // inserting after the id are mutually exclusive, and doing both wrote the key twice.
+        let has_name = lines[start..end].iter().any(|l| {
+            l.trim()
+                .split_once('=')
+                .map(|(k, _)| k.trim() == "name")
+                .unwrap_or(false)
+        });
+
+        let mut out: Vec<String> = lines[..start].iter().map(|s| s.to_string()).collect();
+        for line in &lines[start..end] {
+            let trimmed = line.trim();
+            let is_name = trimmed
+                .split_once('=')
+                .map(|(k, _)| k.trim() == "name")
+                .unwrap_or(false);
+            if is_name {
+                if !name.is_empty() {
+                    out.push(format!("name = {name:?}"));
+                }
+                // Empty name: the line is dropped, restoring the id as the label.
+                continue;
+            }
+            out.push(line.to_string());
+            // No name key anywhere in this block: put it directly after the id, where a
+            // hand-written block puts it, rather than at the end.
+            if !name.is_empty()
+                && !has_name
+                && trimmed
+                    .split_once('=')
+                    .map(|(k, _)| k.trim() == "id")
+                    .unwrap_or(false)
+            {
+                out.push(format!("name = {name:?}"));
+            }
+        }
+        out.extend(lines[end..].iter().map(|s| s.to_string()));
+
+        let mut joined = out.join("\n");
+        if !joined.ends_with('\n') {
+            joined.push('\n');
+        }
+        write(path, &joined)?;
+        return Ok(if name.is_empty() { id.to_string() } else { name.to_string() });
+    }
+    Err(format!("no such service {id:?}"))
+}
+
 /// Read one `key = "value"` from a config block.
 fn block_field(block: &str, key: &str) -> Option<String> {
     block.lines().find_map(|l| {
@@ -658,6 +742,48 @@ mod tests {
             "a suffixed id is a deliberate second instance"
         );
         assert_eq!(service_ids_in(&std::fs::read_to_string(&p).unwrap()).len(), 2);
+    }
+
+    #[test]
+    fn renaming_a_service_sets_replaces_and_clears_the_name() {
+        let (_d, f) = tmpfile(
+            "[[service]]\nid = \"nginx\"\nprobe = \"http\"\ntarget = \"127.0.0.1:80\"\n\n\
+             [[service]]\nid = \"ntfy\"\nname = \"Ntfy\"\nprobe = \"http\"\ntarget = \"127.0.0.1:2586\"\n",
+        );
+
+        // A block with no name key gains one, immediately after the id.
+        assert_eq!(rename_service(&f, "nginx", "Nginx").unwrap(), "Nginx");
+        let text = std::fs::read_to_string(&f).unwrap();
+        assert!(text.contains("id = \"nginx\"\nname = \"Nginx\""), "{text}");
+        // and the neighbouring block is untouched
+        assert!(text.contains("name = \"Ntfy\""), "{text}");
+
+        // An existing name is replaced, not duplicated.
+        rename_service(&f, "ntfy", "Notifications").unwrap();
+        let text = std::fs::read_to_string(&f).unwrap();
+        assert_eq!(
+            text.matches("name = ").count(),
+            2,
+            "a rename must replace the key, not add a second one:\n{text}"
+        );
+        assert!(text.contains("name = \"Notifications\""), "{text}");
+        assert!(!text.contains("Ntfy"), "{text}");
+
+        // Clearing deletes the key, so the card falls back to the id.
+        assert_eq!(rename_service(&f, "nginx", "  ").unwrap(), "nginx");
+        let text = std::fs::read_to_string(&f).unwrap();
+        assert!(!text.contains("name = \"Nginx\""), "{text}");
+        // The file still parses, which is the thing a hand-edited config usually fails at.
+        let cfg = crate::config::load(Some(&f)).unwrap();
+        assert_eq!(cfg.services.len(), 2);
+        assert_eq!(cfg.services[0].name, "nginx", "an absent name falls back to the id");
+        assert_eq!(cfg.services[1].name, "Notifications");
+    }
+
+    #[test]
+    fn an_unknown_id_is_refused_rather_than_silently_writing_nothing() {
+        let (_d, f) = tmpfile("[[service]]\nid = \"a\"\nprobe = \"tcp\"\ntarget = \"127.0.0.1:1\"\n");
+        assert!(rename_service(&f, "nope", "X").is_err());
     }
 
     #[test]
