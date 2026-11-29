@@ -447,9 +447,24 @@ pub fn run(cfg: Config, config_path: Option<PathBuf>, tls: Option<(PathBuf, Path
                     continue;
                 };
 
+                // A self-hosted Bot API server is a supported base, so take it from the sink the
+                // same way the sender does, rather than hardcoding the public host here.
+                let base = {
+                    let cfg_now = match watcher_for_tg.lock().unwrap().as_mut() {
+                        Some(w) => w.refresh().clone(),
+                        None => app.cfg.clone(),
+                    };
+                    cfg_now
+                        .sinks
+                        .iter()
+                        .find(|s| s.kind == "telegram")
+                        .map(|s| s.url.clone())
+                        .unwrap_or_default()
+                };
+
                 // 25 s is the documented long-poll window. It also means one request per 25 s
                 // rather than a spin, which matters on a Celeron.
-                match crate::telegram_api::get_updates("", &token, offset, 25) {
+                match crate::telegram_api::get_updates(&base, &token, offset, 25) {
                     Ok(doc) => {
                         if !last_error.is_empty() {
                             log_line("telegram: polling resumed");
@@ -484,7 +499,7 @@ pub fn run(cfg: Config, config_path: Option<PathBuf>, tls: Option<(PathBuf, Path
                                 // One reply, telling them where to look. Not a confirmation, because
                                 // nothing works yet.
                                 if let Err(e) = crate::telegram_api::send_message(
-                                    "",
+                                    &base,
                                     &token,
                                     &msg.chat_id,
                                     &crate::telegram_api::pending_reply(),
