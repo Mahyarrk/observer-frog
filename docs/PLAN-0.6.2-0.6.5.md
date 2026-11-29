@@ -250,6 +250,12 @@ should work because the plumbing is shared" is the kind of claim that turns out 
 
 # 0.6.3: SimpleX
 
+> **STATUS: SPIKE COMPLETE, IMPLEMENTATION BLOCKED.** The transport question is answered and the
+> answer is "a running `simplex-chat` client, over WebSockets". No such client exists on any of our
+> machines, so the sender was deliberately not written. See
+> [SPIKE-0.6.3-SIMPLEX.md](SPIKE-0.6.3-SIMPLEX.md) for the six answered questions and the three ways
+> to unblock it.
+
 **Why it comes after Telegram:** because it is the first channel that does not fit the mould, and
 finding that out with a working example beside it is easier than finding it out alone.
 
