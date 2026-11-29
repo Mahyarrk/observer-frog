@@ -2562,7 +2562,7 @@
       const API_BASE = (window.location.pathname.replace(/\/$/, '') || '');
       // Bump on every shell change. Declared before first use: a `const` referenced above its
       // declaration throws a TDZ error and takes the whole script down (it did).
-      const BUILD = 'of-67';
+      const BUILD = 'of-68';
       // Show the address actually in use, not a baked-in host.
       (function () {
         const el = document.getElementById('brand-url');
@@ -4034,11 +4034,172 @@
       const ROUTES = [
         { kind: 'ntfy', label: 'ntfy', topic: true,
           hint: 'Point this at an ntfy server you run. Leave the address empty to use ntfy.sh, which needs the internet and sends your service names to a third party.' },
-        { kind: 'telegram', label: 'Telegram', topic: false, chat: true,
-          hint: 'A bot you created with @BotFather. Create it, press Start in the bot, then find your chat id at api.telegram.org/bot&lt;token&gt;/getUpdates.' },
         { kind: 'webhook', label: 'Webhook', topic: false,
           hint: 'Any URL that accepts a JSON POST. The body carries the title, the message, the priority and the head name.' },
       ];
+      // ---- Telegram: the token is pasted here, and the chat approves itself by messaging the bot.
+      // The flow is pairing, not configuration: nothing is delivered until the operator ticks the
+      // chat that asked. Same rule as a machine asking to join, for the same reason.
+      function telegramCard() {
+        return `
+          <div class="settings-subcard" id="route-telegram">
+            <div class="settings-route-head">
+              <span class="settings-head-name">Telegram</span>
+            </div>
+            <div class="settings-route-body" id="tg-body">
+              <label class="settings-field">
+                <span>Bot token from @BotFather</span>
+                <input type="password" id="tg-token" spellcheck="false" autocomplete="off"
+                       placeholder="paste the token here" />
+              </label>
+              <p class="settings-hint" id="tg-bot-note"></p>
+              <div class="settings-route-actions">
+                <button class="settings-btn" id="tg-save" type="button">Save token</button>
+                <button class="settings-btn" id="tg-clear" type="button">Remove token</button>
+              </div>
+              <p class="settings-note" id="tg-note"></p>
+              <div id="tg-chats"></div>
+            </div>
+          </div>`;
+      }
+
+      function telegramChatsHtml(d) {
+        const chats = Array.isArray(d.chats) ? d.chats : [];
+        if (!d.has_token) {
+          return '<p class="settings-hint">No token yet. Create a bot with @BotFather, paste its token above, then send the bot any message.</p>';
+        }
+        if (!chats.length) {
+          return '<p class="settings-hint">Now open your bot in Telegram and send it any message. It will appear here to approve.</p>';
+        }
+        const rows = chats.map((c) => {
+          const who = c.username ? '@' + escapeHtml(c.username) : escapeHtml(c.first_name || c.chat_id);
+          const pending = c.status === 'pending';
+          return `
+            <div class="settings-head" data-chat="${escapeHtml(c.chat_id)}">
+              <div class="settings-head-meta">
+                <span class="settings-head-name">${who}</span>
+                <span class="settings-head-url">${pending ? 'waiting for your decision' : 'approved · receives alerts'}</span>
+              </div>
+              ${pending
+                ? `<button class="settings-btn" type="button" data-tg-approve="${escapeHtml(c.chat_id)}">Approve</button>
+                   <button class="settings-remove" type="button" data-tg-decline="${escapeHtml(c.chat_id)}">Decline</button>`
+                : `<button class="settings-remove" type="button" data-tg-remove="${escapeHtml(c.chat_id)}">Remove</button>`}
+            </div>`;
+        }).join('');
+        return rows;
+      }
+
+      function wireTelegram() {
+        const note = (m, bad) => {
+          const el = document.getElementById('tg-note');
+          if (!el) return;
+          el.textContent = m || '';
+          el.style.color = bad ? 'var(--down-color)' : '';
+        };
+        const save = document.getElementById('tg-save');
+        if (save) {
+          save.addEventListener('click', async () => {
+            const el = document.getElementById('tg-token');
+            const token = (el && el.value || '').trim();
+            if (!token) { note('paste the token first', true); return; }
+            save.disabled = true;
+            try {
+              const r = await fetch(endpointFor('/api/telegram/token'), {
+                method: 'POST', headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ token }),
+              });
+              const d = await r.json().catch(() => ({}));
+              if (!r.ok || d.ok === false) { note(d.error || 'that token did not work', true); return; }
+              // The field is cleared on success: the token lives in the database now, and leaving
+              // it on screen puts a credential back in the DOM for no reason.
+              if (el) el.value = '';
+              note(body_detail(d) || 'token saved');
+              await loadTelegram(true);
+            } catch (e) { note('failed: ' + e, true); }
+            finally { save.disabled = false; }
+          });
+        }
+        const clear = document.getElementById('tg-clear');
+        if (clear) {
+          clear.addEventListener('click', async () => {
+            if (clear.dataset.armed !== '1') {
+              clear.dataset.armed = '1';
+              clear.textContent = 'Press again to remove';
+              setTimeout(() => { clear.dataset.armed = '0'; clear.textContent = 'Remove token'; }, 4000);
+              return;
+            }
+            try {
+              const r = await fetch(endpointFor('/api/telegram/token'), {
+                method: 'POST', headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ token: '' }),
+              });
+              const d = await r.json().catch(() => ({}));
+              note(d.ok ? 'token removed; approved chats were cleared too' : (d.error || 'failed'),
+                   !d.ok);
+              await loadTelegram(true);
+            } catch (e) { note('failed: ' + e, true); }
+          });
+        }
+
+        // Tick and cross, exactly like a machine pairing request.
+        document.querySelectorAll('[data-tg-approve]').forEach((b) => {
+          b.addEventListener('click', () => decideTelegram(b.dataset.tgApprove, true, note));
+        });
+        document.querySelectorAll('[data-tg-decline]').forEach((b) => {
+          b.addEventListener('click', () => decideTelegram(b.dataset.tgDecline, false, note));
+        });
+        document.querySelectorAll('[data-tg-remove]').forEach((b) => {
+          b.addEventListener('click', async () => {
+            await fetch(endpointFor('/api/telegram/remove'), {
+              method: 'POST', headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ chat_id: b.dataset.tgRemove }),
+            }).catch(() => {});
+            note('removed');
+            await loadTelegram(true);
+          });
+        });
+      }
+
+      function body_detail(d) { return d && (d.detail || d.name) ? (d.detail || d.name) : ''; }
+
+      async function decideTelegram(chatId, approve, note) {
+        try {
+          const r = await fetch(endpointFor('/api/telegram/decide'), {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ chat_id: chatId, approve }),
+          });
+          const d = await r.json().catch(() => ({}));
+          note(d.ok ? (d.detail || 'done') : (d.error || 'failed'), !d.ok);
+          await loadTelegram(true);
+        } catch (e) { note('failed: ' + e, true); }
+      }
+
+      let tgStamp = '';
+      async function loadTelegram(force) {
+        const box = document.getElementById('tg-chats');
+        if (!box) return;
+        let d;
+        try { d = await (await fetch(endpointFor('/api/telegram'), { cache: 'no-store' })).json(); }
+        catch (_) { return; }
+        if (!d || !d.ok) return;
+        const stamp = JSON.stringify([d.has_token, d.bot, d.chats]);
+        if (!force && stamp === tgStamp) return;
+        tgStamp = stamp;
+        // Polling only happens on the head, so a tail says so rather than looking broken.
+        if (!d.polling) {
+          box.innerHTML = '<p class="settings-hint">This machine is a tail. A chat is approved on the head, which is the machine that sends the alerts.</p>';
+          return;
+        }
+        const botNote = document.getElementById('tg-bot-note');
+        if (botNote) {
+          botNote.textContent = d.bot
+            ? ('Connected to @' + d.bot + '. Message it from Telegram and the chat will appear below.')
+            : '';
+        }
+        box.innerHTML = telegramChatsHtml(d);
+        wireTelegram();
+      }
+
       let notifyBuilt = false;
       // A save rebuilds the cards, so a note written before the rebuild has to survive it.
       let pendingNote = null;
@@ -4128,9 +4289,13 @@
           return;
         }
         host.dataset.stamp = stamp;
-        host.innerHTML = ROUTES.map((r) => routeCard(r, sinks.find((s) => s.kind === r.kind))).join('');
+        host.innerHTML = ROUTES.map((r) => routeCard(r, sinks.find((s) => s.kind === r.kind))).join('')
+          + telegramCard();
         notifyBuilt = true;
         for (const route of ROUTES) wireRoute(route);
+        // The telegram card fetches its own state: the token is not in the settings payload, and
+        // the chat list changes while the page is open (someone messages the bot).
+        loadTelegram(true);
         if (pendingNote) {
           const el = document.getElementById('route-' + pendingNote.kind + '-note');
           if (el) el.textContent = pendingNote.text;

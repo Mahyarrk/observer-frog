@@ -1134,10 +1134,24 @@ fn route(
                 }
                 "webhook" => crate::notify::publish_webhook(&sink, &event, ""),
                 "telegram" => {
-                    // Same default as an ntfy topic: an obvious placeholder rather than a silent
-                    // no-op, so a test that was never configured says so.
-                    let chat = if sink.chat_id.is_empty() { "".to_string() } else { sink.chat_id.clone() };
-                    crate::notify::publish_telegram(&sink, &chat, &event)
+                    // A route test has to use the same token and chat list the real notifier uses,
+                    // so a green answer here means production works.
+                    let token = crate::telegram::token(&app.cfg.db_path).unwrap_or_default();
+                    let chats = crate::telegram::approved(&app.cfg.db_path);
+                    if token.is_empty() {
+                        Err("no bot token: set it in Settings first".to_string())
+                    } else if chats.is_empty() {
+                        Err("no chat approved yet: message the bot, then approve it here".to_string())
+                    } else {
+                        let mut last = Ok(0);
+                        for chat in &chats {
+                            last = crate::notify::publish_telegram_with(&sink, &token, chat, &event);
+                            if last.is_err() {
+                                break;
+                            }
+                        }
+                        last
+                    }
                 }
                 other => Err(format!("unknown route {other:?}")),
             };
@@ -1502,7 +1516,14 @@ fn route(
             }
             // Prove it before storing it. A token that does not identify a bot is a typo, and
             // storing it would leave the page claiming a route that cannot work.
-            match crate::telegram_api::get_me("", &token) {
+            let base = crate::config::load(Some(&crate::settings::target(&app.cfg)))
+                .unwrap_or_else(|_| app.cfg.clone())
+                .sinks
+                .iter()
+                .find(|s| s.kind == "telegram")
+                .map(|s| s.url.clone())
+                .unwrap_or_default();
+            match crate::telegram_api::get_me(&base, &token) {
                 Ok(id) => {
                     if let Err(e) = crate::telegram::set_setting(db, crate::telegram::TOKEN_KEY, &token) {
                         return (500, json_ct, json_bytes(&json!({"ok": false, "error": e})), false);
