@@ -419,11 +419,13 @@ mod tests {
             crate::config::Sink {
                 kind: "ntfy".into(), enabled: true,
                 url: "https://ntfy.example".into(), topic: "frog".into(),
+                chat_id: String::new(),
                 token_env: "OF_NTFY_TOKEN".into(), use_proxy: false,
             },
             crate::config::Sink {
                 kind: "webhook".into(), enabled: false,
                 url: "https://hooks.example".into(), topic: String::new(),
+                chat_id: String::new(),
                 token_env: String::new(), use_proxy: true,
             },
         ];

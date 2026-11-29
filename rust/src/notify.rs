@@ -317,6 +317,127 @@ pub fn publish_ntfy(sink: &Sink, topic: &str, event: &Event) -> Result<i32, Stri
     }
 }
 
+/// Telegram's own limit. A longer message is rejected outright with 400, where ntfy truncates
+/// server-side, so fitting is composed here rather than hoped for.
+pub const TELEGRAM_MAX_CHARS: usize = 4096;
+
+/// The message body: title on its own line, then the detail, then the machine.
+///
+/// Telegram has no title/body split like ntfy, so the information is the same and only the layout
+/// differs. A direct chat and a channel get the identical message; nothing here branches on which.
+pub fn telegram_text(event: &Event) -> String {
+    let mut text = String::new();
+    if !event.title.is_empty() {
+        text.push_str(&event.title);
+        text.push('\n');
+    }
+    if !event.message.is_empty() {
+        text.push_str(&event.message);
+        text.push('\n');
+    }
+    if !event.head.is_empty() {
+        text.push_str(&format!("\n{}", event.head));
+    }
+    let trimmed = text.trim_end().to_string();
+    if trimmed.chars().count() <= TELEGRAM_MAX_CHARS {
+        return trimmed;
+    }
+    // Truncation leaves room for the sentinel, so the reader knows something was cut.
+    let mut out: String = trimmed.chars().take(TELEGRAM_MAX_CHARS - 1).collect();
+    out.push('…');
+    out
+}
+
+pub fn sink_telegram_base(sink: &Sink) -> String {
+    let base = if sink.url.is_empty() { "https://api.telegram.org" } else { &sink.url };
+    base.trim_end_matches('/').to_string()
+}
+
+/// POST one event through a BotFather bot.
+///
+/// The token is the whole credential and comes from the environment. It is never logged and never
+/// appears in an error string: a 401 reports "the bot token was refused", not the token.
+pub fn publish_telegram(sink: &Sink, chat_id: &str, event: &Event) -> Result<i32, String> {
+    if chat_id.trim().is_empty() {
+        return Err("no chat id configured".into());
+    }
+    let token = if sink.token_env.is_empty() {
+        String::new()
+    } else {
+        std::env::var(&sink.token_env).unwrap_or_default()
+    };
+    if token.trim().is_empty() {
+        return Err(format!(
+            "the bot token is not set: put it in the environment variable {}",
+            if sink.token_env.is_empty() { "(none configured)" } else { &sink.token_env }
+        ));
+    }
+
+    let body = serde_json::json!({
+        "chat_id": chat_id.trim(),
+        "text": telegram_text(event),
+        // A recovery is not a siren; a phone that buzzes for good news trains you to ignore it.
+        "disable_notification": event.priority < PRIORITY_OUTAGE,
+    });
+
+    // The token sits in the URL path, which is how the Bot API works. It is never placed in a log
+    // line: every error below is written without it.
+    let url = format!("{}/bot{}/sendMessage", sink_telegram_base(sink), token.trim());
+    let req = agent_for(sink.use_proxy)
+        .post(&url)
+        .set("Content-Type", "application/json; charset=utf-8")
+        .set("User-Agent", "observer-frog/0.1");
+
+    match req.send_string(&body.to_string()) {
+        Ok(resp) => Ok(resp.status() as i32),
+        Err(ureq::Error::Status(code, resp)) => {
+            // Telegram puts the real reason in the body. Read it, then translate it into the thing
+            // the operator has to change — these are five distinct mistakes and one "failed" would
+            // hide four of them.
+            let text = resp.into_string().unwrap_or_default();
+            let desc = serde_json::from_str::<serde_json::Value>(&text)
+                .ok()
+                .and_then(|v| v.get("description").and_then(|d| d.as_str()).map(|s| s.to_string()))
+                .unwrap_or_else(|| text.clone());
+            let low = desc.to_lowercase();
+            let msg = match code {
+                401 => "the bot token was refused. Check the token BotFather gave you.".to_string(),
+                404 => "the bot token was refused (no such bot). It may have been deleted.".to_string(),
+                403 if low.contains("blocked") => {
+                    "this account has blocked the bot; unblock it in Telegram".to_string()
+                }
+                403 => {
+                    "the bot cannot post there. In a channel, it needs to be an administrator with permission to post."
+                        .to_string()
+                }
+                400 if low.contains("chat not found") => {
+                    "no such chat. Open the bot in Telegram and press Start first, then use the id from getUpdates."
+                        .to_string()
+                }
+                400 => format!("telegram rejected it: {desc}"),
+                _ => format!("HTTP {code}: {desc}"),
+            };
+            Err(msg)
+        }
+        Err(e) => {
+            // ureq's transport errors embed the full URL, and the bot token lives in that URL's
+            // path. Scrubbing it here is the difference between "the network failed" and printing
+            // a working credential into a log, a screenshot and a support paste.
+            let raw = e.to_string();
+            let safe = redact_token(&raw, token.trim());
+            Err(format!("telegram did not answer: {safe}"))
+        }
+    }
+}
+
+/// Remove a secret from a message before it is logged or returned.
+fn redact_token(text: &str, token: &str) -> String {
+    if token.is_empty() || !text.contains(token) {
+        return text.to_string();
+    }
+    text.replace(token, "<bot token>")
+}
+
 /// POST a JSON event to an arbitrary URL.
 ///
 /// The generic escape hatch: anything that can accept a POST gets notifications without this
@@ -438,6 +559,16 @@ impl Notifier {
                     Err(info) => {
                         self.failures.push(format!("ntfy {}: {info}", sink_ntfy_base(sink)));
                         eprintln!("ntfy publish failed: {info}");
+                    }
+                }
+            } else if sink.kind == "telegram" {
+                let chat = topics.get("telegram").cloned().unwrap_or_else(|| sink.chat_id.clone());
+                match publish_telegram(sink, &chat, event) {
+                    Ok(_) => sent = true,
+                    Err(info) => {
+                        // The base url only: the token is in the path and must never reach a log.
+                        self.failures.push(format!("telegram {}: {info}", sink_telegram_base(sink)));
+                        eprintln!("telegram publish failed: {info}");
                     }
                 }
             } else if sink.kind == "webhook" {
@@ -576,6 +707,76 @@ mod tests {
         assert!(!rl.allow(3.0), "fourth message in the window should be suppressed");
         assert_eq!(rl.suppressed, 1);
         assert!(rl.allow(61.0), "the window should have rolled over");
+    }
+}
+
+#[cfg(test)]
+mod telegram_tests {
+    use super::*;
+
+    fn ev(title: &str, message: &str, priority: i32) -> Event {
+        Event {
+            title: title.into(),
+            head: "Head".into(),
+            message: message.into(),
+            priority,
+            tags: vec![],
+            click: String::new(),
+        }
+    }
+
+    #[test]
+    fn the_text_carries_title_detail_and_machine() {
+        let t = telegram_text(&ev("Nginx is down", "connection refused", PRIORITY_OUTAGE));
+        assert_eq!(t, "Nginx is down\nconnection refused\n\nHead");
+    }
+
+    #[test]
+    fn a_long_message_is_truncated_to_the_limit_and_says_so() {
+        // Telegram rejects over 4096 outright, so this has to be true before it is sent.
+        let long = "x".repeat(6000);
+        let t = telegram_text(&ev("down", &long, PRIORITY_OUTAGE));
+        assert_eq!(t.chars().count(), TELEGRAM_MAX_CHARS);
+        assert!(t.ends_with('…'), "a truncated message must admit it was cut");
+    }
+
+    #[test]
+    fn a_missing_chat_id_fails_before_any_request() {
+        let sink = Sink { kind: "telegram".into(), ..Default::default() };
+        let err = publish_telegram(&sink, "  ", &ev("t", "m", PRIORITY_OUTAGE)).unwrap_err();
+        assert!(err.contains("no chat id"), "{err}");
+    }
+
+    #[test]
+    fn an_unset_token_names_the_variable_and_never_the_value() {
+        let sink = Sink {
+            kind: "telegram".into(),
+            token_env: "OF_TELEGRAM_TOKEN_THAT_IS_NOT_SET".into(),
+            ..Default::default()
+        };
+        let err = publish_telegram(&sink, "12345", &ev("t", "m", PRIORITY_OUTAGE)).unwrap_err();
+        assert!(err.contains("OF_TELEGRAM_TOKEN_THAT_IS_NOT_SET"), "{err}");
+        assert!(err.contains("not set"), "{err}");
+    }
+
+    #[test]
+    fn a_transport_error_never_carries_the_bot_token() {
+        // ureq embeds the request URL in its error text, and the token is in that URL's path.
+        let secret = "123456789:AAHsecretvalue";
+        let leaked = format!("http://127.0.0.1:1/bot{secret}/sendMessage: Connection refused");
+        let safe = redact_token(&leaked, secret);
+        assert!(!safe.contains(secret), "the token survived redaction: {safe}");
+        assert!(safe.contains("<bot token>"), "{safe}");
+        // And a message that never had it is left alone.
+        assert_eq!(redact_token("timed out", secret), "timed out");
+    }
+
+    #[test]
+    fn the_default_base_is_the_public_bot_api() {
+        let sink = Sink { kind: "telegram".into(), ..Default::default() };
+        assert_eq!(sink_telegram_base(&sink), "https://api.telegram.org");
+        let own = Sink { url: "http://127.0.0.1:8081/".into(), ..Default::default() };
+        assert_eq!(sink_telegram_base(&own), "http://127.0.0.1:8081");
     }
 }
 
