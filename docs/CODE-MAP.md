@@ -64,7 +64,7 @@ flipping a switch in Settings takes effect within seconds instead of at the next
 | `db.rs` | 745 | Schema v10, the migration ladder, retention |
 | `server.rs` | 1947 | The HTTP server, all routes, auth gate, TLS upload |
 | `runtime.rs` | 411 | Threads: poll wave, silence sweeper, advertisement |
-| `notify.rs` | 645 | Event rendering, digest, rate limit, ntfy + webhook senders |
+| `notify.rs` | 780 | Event rendering, digest, rate limit, ntfy + telegram + webhook senders |
 | `tail.rs` | 340 | Build a report, post it, classify the answer as `Outcome` |
 | `ingest.rs` | 533 | Head side of a report: token → node, parse, apply |
 | `silence.rs` | 283 | A quiet node becomes `unavailable`, never `down` |
@@ -341,6 +341,15 @@ exists, parses, survives the round trip, and is asserted in a test — but nothi
 counts toward uptime, which is the exact thing the field's doc comment says it exists to prevent.
 The `ignored` table is the working mechanism; `expected_off` is a second, unimplemented one.
 
+**A notification's secret can leak through a transport error.** `ureq`'s error strings embed the
+request URL. Telegram's bot token lives in that URL's path, so a failed request printed a working
+credential into a log line. `redact_token` scrubs it and a test pins it. Any future channel that
+puts a secret in a URL must do the same.
+
+**`force_poll` used to queue without flushing.** Every other caller of `Notifier::submit` pairs it
+with a `flush`, so a transition seen by a manual refresh sat in the digest until the next scheduled
+wave delivered it. Fixed; the manual path now delivers immediately.
+
 **`config::merge_discovery` is unused.** It is a correct function with no callers, left behind when
 discovery was reverted to manual-only. It is not dead code in the "delete me" sense — it is the
 function a future automatic-discovery feature would use — but nothing calls it today.
@@ -352,7 +361,7 @@ function a future automatic-discovery feature would use — but nothing calls it
 | You want to | Change |
 |---|---|
 | add a probe kind | `probes::run`'s match arm **and** `PROBES` in `config.rs` |
-| add a notification channel | `SINK_TYPES` in `config.rs`, a `publish_*` in `notify.rs`, a branch in `Notifier::deliver`, a card in `index.html` |
+| add a notification channel | `SINK_TYPES` in `config.rs`, a `publish_*` in `notify.rs`, a branch in `Notifier::deliver`, the per-route wording in `/api/notify/test`, a field in `rebuild_sink`, a card in `index.html` — and if that channel's error text can carry its secret, redact it as `publish_telegram` does |
 | add a service to the catalog | `catalog/services.toml` only — the parser needs no change |
 | add an API route | the match arm in `server::route` **and** `DASHBOARD_ROUTES` |
 | change the schema | a new `if version < N` block in `db::init`, bump `SCHEMA_VERSION`, and a test that climbs from the previous version |

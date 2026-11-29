@@ -142,13 +142,13 @@ The plan: [PLAN-0.6.1.md](PLAN-0.6.1.md).
 
 The detailed plan now lives in [PLAN-0.6.2-0.6.5.md](PLAN-0.6.2-0.6.5.md). The version map:
 
-| Version | Theme |
-|---|---|
-| 0.6.2 | Telegram, through a BotFather bot |
-| 0.6.3 | SimpleX, opening with a timeboxed spike because it is not an HTTP POST |
-| 0.6.4 | Thirty days of uptime, drawn from `hourly_rollup` |
-| 0.6.5 | Windows, gated on a machine actually existing |
-| 0.7.0 | Web push, gated on where the VAPID key lives |
+| Version | Theme | State |
+|---|---|---|
+| 0.6.2 | Telegram, through a BotFather bot | **shipped** |
+| 0.6.3 | SimpleX | **spike complete, blocked: no client to test against** |
+| 0.6.4 | Thirty days of uptime, drawn from `hourly_rollup` | **shipped** |
+| 0.6.5 | Windows, gated on a machine actually existing | not started |
+| 0.7.0 | Web push, gated on where the VAPID key lives | not started |
 
 That document opens with fourteen rules that every channel must satisfy — the contract ntfy already
 meets. The point of the next two versions is that they arrive without teaching the codebase a second
