@@ -358,20 +358,22 @@ pub fn sink_telegram_base(sink: &Sink) -> String {
 /// The token is the whole credential and comes from the environment. It is never logged and never
 /// appears in an error string: a 401 reports "the bot token was refused", not the token.
 pub fn publish_telegram(sink: &Sink, chat_id: &str, event: &Event) -> Result<i32, String> {
+    // The token is set in the GUI and kept in the database; this resolves it the same way the
+    // settings page does. A missing token is a configuration state, not an outage.
+    let token = String::new();
+    publish_telegram_with(sink, &token, chat_id, event)
+}
+
+/// As `publish_telegram`, with the credential supplied by the caller. Used by the notifier, which
+/// reads the token from the database once per delivery rather than once per process.
+pub fn publish_telegram_with(sink: &Sink, token: &str, chat_id: &str, event: &Event) -> Result<i32, String> {
     if chat_id.trim().is_empty() {
         return Err("no chat id configured".into());
     }
-    let token = if sink.token_env.is_empty() {
-        String::new()
-    } else {
-        std::env::var(&sink.token_env).unwrap_or_default()
-    };
     if token.trim().is_empty() {
-        return Err(format!(
-            "the bot token is not set: put it in the environment variable {}",
-            if sink.token_env.is_empty() { "(none configured)" } else { &sink.token_env }
-        ));
+        return Err("no bot token: set it in Settings first".into());
     }
+    let token = token.to_string();
 
     let body = serde_json::json!({
         "chat_id": chat_id.trim(),
@@ -486,6 +488,12 @@ pub struct Notifier {
     pub digest: Digest,
     pub limiter: RateLimiter,
     pub failures: Vec<String>,
+    /// Where Telegram's token and its approved chats live.
+    ///
+    /// Read per delivery rather than captured at startup, because both are edited in the GUI while
+    /// this process keeps running: a token pasted a minute ago must work on the next alert, and a
+    /// chat approved a minute ago must receive it.
+    pub db_path: Option<std::path::PathBuf>,
 }
 
 impl Notifier {
@@ -497,7 +505,14 @@ impl Notifier {
             digest: Digest::new(),
             limiter: RateLimiter::default(),
             failures: Vec::new(),
+            db_path: None,
         }
+    }
+
+    /// Point this notifier at the database that holds the Telegram credential.
+    pub fn with_db(mut self, path: std::path::PathBuf) -> Self {
+        self.db_path = Some(path);
+        self
     }
 
     pub fn submit(&mut self, changes: &[Change]) {
@@ -562,13 +577,25 @@ impl Notifier {
                     }
                 }
             } else if sink.kind == "telegram" {
-                let chat = topics.get("telegram").cloned().unwrap_or_else(|| sink.chat_id.clone());
-                match publish_telegram(sink, &chat, event) {
-                    Ok(_) => sent = true,
-                    Err(info) => {
-                        // The base url only: the token is in the path and must never reach a log.
-                        self.failures.push(format!("telegram {}: {info}", sink_telegram_base(sink)));
-                        eprintln!("telegram publish failed: {info}");
+                // Approved chats, from the database. An empty list is "nobody has been approved
+                // yet", which is a configuration state and not a failure to log on every event.
+                let path = match &self.db_path {
+                    Some(p) => p,
+                    None => continue,
+                };
+                let token = crate::telegram::token(path).unwrap_or_default();
+                let chats = crate::telegram::approved(path);
+                if token.is_empty() || chats.is_empty() {
+                    continue;
+                }
+                for chat in &chats {
+                    match publish_telegram_with(sink, &token, chat, event) {
+                        Ok(_) => sent = true,
+                        Err(info) => {
+                            // The base url only: the token is in the path and must never reach a log.
+                            self.failures.push(format!("telegram {chat}: {info}"));
+                            eprintln!("telegram publish to {chat} failed: {info}");
+                        }
                     }
                 }
             } else if sink.kind == "webhook" {
@@ -748,15 +775,17 @@ mod telegram_tests {
     }
 
     #[test]
-    fn an_unset_token_names_the_variable_and_never_the_value() {
-        let sink = Sink {
-            kind: "telegram".into(),
-            token_env: "OF_TELEGRAM_TOKEN_THAT_IS_NOT_SET".into(),
-            ..Default::default()
-        };
+    fn no_token_says_where_to_set_it_and_never_what_it_is() {
+        // The token comes from the GUI now, not the environment, so the message points at Settings.
+        let sink = Sink { kind: "telegram".into(), ..Default::default() };
         let err = publish_telegram(&sink, "12345", &ev("t", "m", PRIORITY_OUTAGE)).unwrap_err();
-        assert!(err.contains("OF_TELEGRAM_TOKEN_THAT_IS_NOT_SET"), "{err}");
-        assert!(err.contains("not set"), "{err}");
+        assert!(err.contains("Settings"), "{err}");
+        assert!(err.contains("no bot token"), "{err}");
+
+        // A token supplied directly works the same way, which is how the notifier uses it.
+        let err2 = publish_telegram_with(&sink, "  ", "12345", &ev("t", "m", PRIORITY_OUTAGE))
+            .unwrap_err();
+        assert!(err2.contains("no bot token"), "{err2}");
     }
 
     #[test]

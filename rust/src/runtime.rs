@@ -46,7 +46,10 @@ pub fn build(cfg: &Config, poller_ref: Arc<Mutex<Option<Arc<poller::Poller>>>>) 
         cfg.sinks.clone(),
         topics,
         &format!("http://{}:{}/", cfg.bind, cfg.port),
-    );
+    )
+    // Telegram's token and approved chats are read from here on every delivery, so a change made
+    // in the GUI takes effect on the next alert instead of the next restart.
+    .with_db(cfg.db_path.clone());
     let app = Arc::new(App::new(cfg.clone(), cfg.poll_interval));
     *app.notifier.lock().unwrap() = Some(notifier);
     app
@@ -317,6 +320,8 @@ pub fn run(cfg: Config, config_path: Option<PathBuf>, tls: Option<(PathBuf, Path
     {
         let app = Arc::clone(&app);
         let halt = Arc::clone(&sweeper_halt);
+        // Its own handle: this thread outlives the block, and every consumer needs one.
+        let watcher_holder = Arc::clone(&watcher_holder);
         std::thread::spawn(move || {
             // Sweep four times per shortest interval, floored at 5s, so detection lands within
             // the grace window rather than a whole interval late.
@@ -399,6 +404,109 @@ pub fn run(cfg: Config, config_path: Option<PathBuf>, tls: Option<(PathBuf, Path
                     let slice = left.min(0.25);
                     std::thread::sleep(Duration::from_secs_f64(slice));
                     left -= slice;
+                }
+            }
+        });
+    }
+
+    // Telegram: notice a chat introducing itself.
+    //
+    // Only a node acting as head polls. Telegram allows one `getUpdates` per bot, so a tail doing
+    // this too would answer 409 for both of them — and a tail has no settings page worth approving
+    // a chat on. The poll answers, per tick, which is the same shape the silence sweeper uses.
+    {
+        let app = Arc::clone(&app);
+        let halt = Arc::clone(&sweeper_halt);
+        let watcher_for_tg = Arc::clone(&watcher_holder);
+        std::thread::spawn(move || {
+            // The id after the last update handled. Kept in memory: Telegram holds updates for 24
+            // hours, so a restart re-reads a little and `note_contact` is idempotent by chat id.
+            let mut offset: i64 = 0;
+            let mut last_error = String::new();
+            let mut quiet_until = Instant::now();
+
+            while !halt.load(Ordering::SeqCst) {
+                let acting_head = match watcher_for_tg.lock().unwrap().as_mut() {
+                    Some(w) => w.refresh().serve,
+                    None => app.cfg.serve,
+                };
+                if !acting_head {
+                    std::thread::sleep(Duration::from_secs(5));
+                    continue;
+                }
+                // Backing off after a failure keeps a wrong token from hammering Telegram, and
+                // keeps one line in the log instead of one per second.
+                if Instant::now() < quiet_until {
+                    std::thread::sleep(Duration::from_secs(2));
+                    continue;
+                }
+
+                let Some(token) = crate::telegram::token(&app.cfg.db_path) else {
+                    // No token yet: nothing to poll. This is the state before setup, not a fault.
+                    std::thread::sleep(Duration::from_secs(10));
+                    continue;
+                };
+
+                // 25 s is the documented long-poll window. It also means one request per 25 s
+                // rather than a spin, which matters on a Celeron.
+                match crate::telegram_api::get_updates("", &token, offset, 25) {
+                    Ok(doc) => {
+                        if !last_error.is_empty() {
+                            log_line("telegram: polling resumed");
+                            last_error.clear();
+                        }
+                        let batch = crate::telegram::parse_updates(&doc);
+                        if !batch.is_empty() {
+                            offset = crate::telegram::next_offset(&batch, offset);
+                        }
+                        for msg in batch {
+                            // A bot cannot approve itself, and neither can anything claiming to be.
+                            if msg.from_bot {
+                                continue;
+                            }
+                            let newly = crate::telegram::note_contact(
+                                &app.cfg.db_path,
+                                &msg.chat_id,
+                                &msg.username,
+                                &msg.first_name,
+                                crate::db::now(),
+                            )
+                            .unwrap_or(false);
+                            let who = if msg.username.is_empty() {
+                                msg.first_name.clone()
+                            } else {
+                                format!("@{}", msg.username)
+                            };
+                            if newly {
+                                log_line(&format!(
+                                    "telegram: chat {who} asked to be approved (waiting in Settings)"
+                                ));
+                                // One reply, telling them where to look. Not a confirmation, because
+                                // nothing works yet.
+                                if let Err(e) = crate::telegram_api::send_message(
+                                    "",
+                                    &token,
+                                    &msg.chat_id,
+                                    &crate::telegram_api::pending_reply(),
+                                ) {
+                                    log_line(&format!("telegram: could not reply to {who}: {e}"));
+                                }
+                            } else {
+                                // Already known: approved, or still pending. Say nothing; a chat that
+                                // messages repeatedly must not be answered repeatedly.
+                                let _ = who;
+                            }
+                        }
+                    }
+                    Err(why) => {
+                        if why != last_error {
+                            log_line(&format!("telegram: {why}"));
+                            last_error = why;
+                        }
+                        // A refused token will not fix itself in a second, and a 409 means another
+                        // poller exists; neither is worth retrying instantly.
+                        quiet_until = Instant::now() + Duration::from_secs(60);
+                    }
                 }
             }
         });
