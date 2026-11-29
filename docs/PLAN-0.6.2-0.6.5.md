@@ -84,7 +84,7 @@ mechanism, that is worth knowing before SimpleX, which genuinely is different.
 
 **The bot comes from BotFather.** The operator talks to `@BotFather` in Telegram, sends `/newbot`,
 picks a name and a username, and receives a token of the form
-`123456789:AAExxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx`. That token is the whole credential.
+`<bot id>:<secret>`. That token is the whole credential.
 
 The plan assumes nothing else about the operator's Telegram setup. No user account, no phone
 number, no MTProto client, no library — the Bot HTTP API over the same `ureq` agent every other
