@@ -8,7 +8,7 @@ use rusqlite::{Connection, OpenFlags};
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-pub const SCHEMA_VERSION: i64 = 10;
+pub const SCHEMA_VERSION: i64 = 11;
 pub const RAW_RETENTION_S: i64 = 86_400; // 24 h of per-check rows
 pub const ROLLUP_RETENTION_S: i64 = 2_592_000; // 30 days of hourly counters
 
@@ -88,6 +88,16 @@ CREATE TABLE IF NOT EXISTS pair_requests (
     interval_s    INTEGER NOT NULL DEFAULT 30,
     requested_ts  INTEGER NOT NULL DEFAULT 0,
     status        TEXT    NOT NULL DEFAULT 'pending'
+);
+
+-- A Telegram chat that messaged the bot, and whether the operator trusts it. The token itself
+-- lives in `settings`, because this table is about who may receive alerts, not how to send them.
+CREATE TABLE IF NOT EXISTS telegram_chats (
+    chat_id      TEXT PRIMARY KEY,
+    username     TEXT NOT NULL DEFAULT '',
+    first_name   TEXT NOT NULL DEFAULT '',
+    requested_ts INTEGER NOT NULL DEFAULT 0,
+    status       TEXT NOT NULL DEFAULT 'pending'
 );
 
 CREATE TABLE IF NOT EXISTS ignored (
@@ -366,6 +376,21 @@ pub fn init(path: &Path) -> rusqlite::Result<i64> {
                     [],
                 )?;
                 version = 10;
+            }
+            if version < 11 {
+                // Telegram chat approvals, mirroring machine pairing: a chat that messages the bot
+                // is a request, not a credential, until the operator ticks it.
+                conn.execute(
+                    "CREATE TABLE IF NOT EXISTS telegram_chats (
+                        chat_id      TEXT PRIMARY KEY,
+                        username     TEXT NOT NULL DEFAULT '',
+                        first_name   TEXT NOT NULL DEFAULT '',
+                        requested_ts INTEGER NOT NULL DEFAULT 0,
+                        status       TEXT NOT NULL DEFAULT 'pending'
+                     )",
+                    [],
+                )?;
+                version = 11;
             }
             conn.execute(
                 "UPDATE schema_version SET version = ?, applied_ts = ?",

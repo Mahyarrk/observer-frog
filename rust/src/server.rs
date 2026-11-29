@@ -656,6 +656,11 @@ pub const DASHBOARD_ROUTES: &[&str] = &[
     "/api/services/add",
     "/api/services/remove",
     "/api/services/rename",
+    "/api/telegram",
+    "/api/telegram/token",
+    "/api/telegram/decide",
+    "/api/telegram/remove",
+    "/api/notify/test",
     "/api/heads",
     "/api/pair",
     "/api/pair/ask",
@@ -1456,6 +1461,91 @@ fn route(
                 Err(e) => (400, json_ct, json_bytes(&json!({"ok": false, "error": e})), false),
             }
         }
+        ("GET" | "HEAD", _) if normalized == "/api/telegram" => {
+            let db = &app.cfg.db_path;
+            // The token is never returned, only whether one exists and which bot it belongs to.
+            let bot = crate::telegram::setting(db, crate::telegram::BOT_KEY);
+            let chats: Vec<Value> = crate::telegram::chats(db)
+                .into_iter()
+                .map(|c| json!({
+                    "chat_id": c.chat_id,
+                    "username": c.username,
+                    "first_name": c.first_name,
+                    "requested_ts": c.requested_ts,
+                    "status": c.status,
+                }))
+                .collect();
+            (200, json_ct, json_bytes(&json!({
+                "ok": true,
+                "has_token": crate::telegram::token(db).is_some(),
+                "bot": bot,
+                "chats": chats,
+                "polling": app.cfg.serve,
+            })), false)
+        }
+        ("POST", _) if normalized == "/api/telegram/token" => {
+            if req.body.len() > MAX_BODY {
+                return (413, json_ct, json_bytes(&json!({"ok": false, "error": "body too large"})), false);
+            }
+            let body: Value = serde_json::from_slice(&req.body).unwrap_or(json!({}));
+            let token = body.get("token").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+            let db = &app.cfg.db_path;
+            // Clearing: no token, no chat approvals either. A token removed is a route removed, and
+            // leaving the approvals behind would quietly deliver again the moment one was re-entered.
+            if token.is_empty() {
+                let _ = crate::telegram::clear_setting(db, crate::telegram::TOKEN_KEY);
+                let _ = crate::telegram::clear_setting(db, crate::telegram::BOT_KEY);
+                for c in crate::telegram::chats(db) {
+                    let _ = crate::telegram::forget(db, &c.chat_id);
+                }
+                return (200, json_ct, json_bytes(&json!({"ok": true, "cleared": true})), false);
+            }
+            // Prove it before storing it. A token that does not identify a bot is a typo, and
+            // storing it would leave the page claiming a route that cannot work.
+            match crate::telegram_api::get_me("", &token) {
+                Ok(id) => {
+                    if let Err(e) = crate::telegram::set_setting(db, crate::telegram::TOKEN_KEY, &token) {
+                        return (500, json_ct, json_bytes(&json!({"ok": false, "error": e})), false);
+                    }
+                    let _ = crate::telegram::set_setting(db, crate::telegram::BOT_KEY, &id.username);
+                    (200, json_ct, json_bytes(&json!({
+                        "ok": true,
+                        "bot": id.username,
+                        "detail": format!(
+                            "That is @{}. Now open it in Telegram and send it any message; the chat will appear here to approve.",
+                            id.username
+                        ),
+                    })), false)
+                }
+                Err(e) => (400, json_ct, json_bytes(&json!({"ok": false, "error": e})), false),
+            }
+        }
+        ("POST", _) if normalized == "/api/telegram/decide" => {
+            if req.body.len() > MAX_BODY {
+                return (413, json_ct, json_bytes(&json!({"ok": false, "error": "body too large"})), false);
+            }
+            let b: Value = serde_json::from_slice(&req.body).unwrap_or(json!({}));
+            let chat = b.get("chat_id").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+            let approve = b.get("approve").and_then(|v| v.as_bool()).unwrap_or(false);
+            if chat.is_empty() {
+                return (400, json_ct, json_bytes(&json!({"ok": false, "error": "missing chat_id"})), false);
+            }
+            match crate::telegram::decide(&app.cfg.db_path, &chat, approve) {
+                Ok(msg) => (200, json_ct, json_bytes(&json!({"ok": true, "detail": msg})), false),
+                Err(e) => (400, json_ct, json_bytes(&json!({"ok": false, "error": e})), false),
+            }
+        }
+        ("POST", _) if normalized == "/api/telegram/remove" => {
+            if req.body.len() > MAX_BODY {
+                return (413, json_ct, json_bytes(&json!({"ok": false, "error": "body too large"})), false);
+            }
+            let b: Value = serde_json::from_slice(&req.body).unwrap_or(json!({}));
+            let chat = b.get("chat_id").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+            match crate::telegram::forget(&app.cfg.db_path, &chat) {
+                Ok(msg) => (200, json_ct, json_bytes(&json!({"ok": true, "detail": msg})), false),
+                Err(e) => (400, json_ct, json_bytes(&json!({"ok": false, "error": e})), false),
+            }
+        }
         ("POST", _) if normalized == "/api/services/rename" => {
             if req.body.len() > MAX_BODY {
                 return (413, json_ct, json_bytes(&json!({"ok": false, "error": "body too large"})), false);
@@ -1998,7 +2088,7 @@ mod tests {
             .filter(|r| DASHBOARD_ROUTES.contains(r))
             .collect();
         assert_eq!(shared, vec!["/api/report", "/api/health"]);
-        assert_eq!(DASHBOARD_ROUTES.len(), 27, "a route was added; classify it deliberately");
+        assert_eq!(DASHBOARD_ROUTES.len(), 32, "a route was added; classify it deliberately");
 
         // Auth routes are on the dashboard and split into public and session-required. Setup is
         // public but refuses once a password exists; status and login are public; the rest need a
