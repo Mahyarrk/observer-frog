@@ -498,6 +498,49 @@ pub fn uptime_rows(path: &Path, node_id: &str, days: i64) -> rusqlite::Result<Ve
     Ok(out)
 }
 
+/// One hour of a service's history, for the graphs.
+///
+/// `latency_ms` is `None` for an hour with no samples, and that null is carried all the way to the
+/// frontend on purpose: a gap the backend has already filled with zero cannot be drawn as a gap, and
+/// a service that was off for a day must not look like it had perfect uptime.
+pub struct SeriesPoint {
+    pub service_id: String,
+    pub hour_ts: i64,
+    pub up: i64,
+    pub deg: i64,
+    pub down: i64,
+    pub latency_ms: Option<f64>,
+}
+
+/// Per-hour series for every service, over the last `days`.
+///
+/// Reads `hourly_rollup` only. `service_checks` holds 24 hours, which is exactly what an hourly
+/// chart cannot be built from, so it is never consulted here.
+pub fn hourly_series(path: &Path, node_id: &str, days: i64) -> rusqlite::Result<Vec<SeriesPoint>> {
+    let since = db::now() - days * 86400;
+    let conn = db::connect(path)?;
+    let mut stmt = conn.prepare(
+        "SELECT service_id, hour_ts, up_n, deg_n, down_n, lat_sum, lat_n FROM hourly_rollup \
+         WHERE node_id = ? AND hour_ts >= ? ORDER BY service_id, hour_ts",
+    )?;
+    let rows = stmt.query_map((node_id, since), |r| {
+        Ok(SeriesPoint {
+            service_id: r.get(0)?,
+            hour_ts: r.get(1)?,
+            up: r.get(2)?,
+            deg: r.get(3)?,
+            down: r.get(4)?,
+            latency_ms: {
+                let sum: i64 = r.get(5)?;
+                let n: i64 = r.get(6)?;
+                // No samples is not zero latency; it is no measurement at all.
+                if n > 0 { Some((sum as f64 / n as f64 * 10.0).round() / 10.0) } else { None }
+            },
+        })
+    })?;
+    rows.collect()
+}
+
 pub struct Incident {
     pub id: i64,
     pub service_id: String,
@@ -738,6 +781,22 @@ mod tests {
             )
             .unwrap();
         assert_eq!(state, "up", "a service reporting up must be stored as up, not the last degraded");
+    }
+
+    #[test]
+    fn a_series_gap_is_null_not_zero_latency() {
+        // The chart must be able to draw a gap. If an hour with no samples came back as 0.0, a
+        // service that was off for a day would render as a flat line at zero latency.
+        let (_d, p) = setup();
+        let base = crate::db::now() - 7200;
+        apply_wave(&p, "local", &[row("a", "up")], Some(base)).unwrap();
+        let series = hourly_series(&p, "local", 30).unwrap();
+        assert_eq!(series.len(), 1);
+        assert!(series[0].latency_ms.is_some(), "a sampled hour has a latency");
+
+        // An hour nobody sampled is simply absent from the series: absence is the gap.
+        let empty = hourly_series(&p, "nobody", 30).unwrap();
+        assert!(empty.is_empty());
     }
 
     #[test]

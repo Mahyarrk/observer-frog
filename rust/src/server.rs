@@ -428,6 +428,36 @@ pub fn nodes_list(app: &App) -> Value {
     json!({"nodes": out, "generated": now})
 }
 
+/// The per-hour series the graphs draw, grouped by service.
+///
+/// An hour with no samples is **absent**, never a zero. The frontend turns absence into a gap, and a
+/// gap is the only honest way to draw a machine that was switched off.
+pub fn build_series(app: &App, node_id: &str, days: i64) -> Value {
+    let points = state::hourly_series(&app.cfg.db_path, node_id, days).unwrap_or_default();
+    let mut by_service: HashMap<String, Vec<Value>> = HashMap::new();
+    for p in points {
+        by_service.entry(p.service_id).or_default().push(json!({
+            "hour_ts": p.hour_ts,
+            "up": p.up,
+            "deg": p.deg,
+            "down": p.down,
+            // Null, not 0.0: no samples means no measurement.
+            "latency_ms": p.latency_ms,
+        }));
+    }
+    // Service ids, sorted, so the payload is stable across calls and a diff means something.
+    let mut ids: Vec<&String> = by_service.keys().collect();
+    ids.sort();
+    json!({
+        "since_ts": now() - days * 86400,
+        "hours": days * 24,
+        "services": ids.iter().map(|id| json!({
+            "service_id": id,
+            "points": by_service[*id],
+        })).collect::<Vec<_>>(),
+    })
+}
+
 /// The `/api/history` contract the UI reads: incidents list, uptime rows, and KPIs.
 pub fn build_history_for(app: &App, node_id: &str, days: i64) -> Value {
     let t = now();
@@ -932,7 +962,15 @@ fn route(
                 .map(|d| d.clamp(1, 365))
                 .unwrap_or(30);
             let node = req.query.get("node").cloned().unwrap_or_else(|| app.cfg.node_id.clone());
-            (200, json_ct, json_bytes(&build_history_for(app, &node, days)), true)
+            let mut body = build_history_for(app, &node, days);
+            // Opt-in: the series is 720 buckets per service, and a caller that only wants the
+            // incident table should not pay for it.
+            if req.query.get("series").map(|v| v != "0").unwrap_or(false) {
+                if let Some(obj) = body.as_object_mut() {
+                    obj.insert("series".into(), json!(build_series(app, &node, days)));
+                }
+            }
+            (200, json_ct, json_bytes(&body), true)
         }
         (m, p) if (m == "GET" || m == "HEAD") && (p == "/api/auth/status" || p == "/status/api/auth/status") => {
             // Booleans only. Naming the operator, or hinting how close a password was, would be a

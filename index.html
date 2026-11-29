@@ -2003,6 +2003,28 @@
       color: var(--text-primary);
     }
 
+    .chart-wrap { margin-top: 10px; }
+    .chart {
+      width: 100%; height: 54px; display: block; overflow: visible;
+      border-bottom: 1px solid var(--border);
+    }
+    .chart .ch-up   { fill: var(--up-color, #2e9e63); opacity: .75; }
+    .chart .ch-deg  { fill: var(--degraded-color, #c98a1a); opacity: .85; }
+    .chart .ch-down { fill: var(--down-color, #c8433f); opacity: .9; }
+    .chart .ch-lat  { fill: none; stroke: var(--foreground); stroke-width: 1; opacity: .55; vector-effect: non-scaling-stroke; }
+    .chart-key {
+      display: flex; flex-wrap: wrap; gap: 10px; margin-top: 6px;
+      font-size: 10px; letter-spacing: .04em; text-transform: uppercase;
+      color: var(--muted-foreground);
+    }
+    .chart-key span { display: inline-flex; align-items: center; gap: 4px; }
+    .ch-key { width: 8px; height: 8px; border-radius: 1px; display: inline-block; }
+    .ch-key.ch-up   { background: var(--up-color, #2e9e63); }
+    .ch-key.ch-deg  { background: var(--degraded-color, #c98a1a); }
+    .ch-key.ch-down { background: var(--down-color, #c8433f); }
+    .ch-key.ch-lat-key { background: var(--foreground); opacity: .55; height: 2px; }
+    .chart-empty { margin: 8px 0 0; font-size: 11px; color: var(--muted-foreground); }
+
     .ignore-btn.ignored {
       background: rgba(245, 158, 11, 0.15);
       color: var(--warn-color);
@@ -2540,7 +2562,7 @@
       const API_BASE = (window.location.pathname.replace(/\/$/, '') || '');
       // Bump on every shell change. Declared before first use: a `const` referenced above its
       // declaration throws a TDZ error and takes the whole script down (it did).
-      const BUILD = 'of-65';
+      const BUILD = 'of-67';
       // Show the address actually in use, not a baked-in host.
       (function () {
         const el = document.getElementById('brand-url');
@@ -2988,6 +3010,100 @@
         `;
       }
 
+      // ---- thirty days, drawn ------------------------------------------------------------
+      // Inline SVG rather than a charting library: 720 buckets is smaller than any dependency,
+      // there is no build step, and the one-binary rule holds.
+      //
+      // Two rules decide the shape of this function, both because a chart that misleads is worse
+      // than no chart:
+      //   * an hour with no samples is a GAP, never a zero — a machine switched off for a day must
+      //     not render as perfect uptime, and an absent latency must not render as 0 ms;
+      //   * degraded is its own colour, so a week of slow answers cannot hide inside a green line.
+      function renderSeriesChart(series, hours) {
+        if (!series || !Array.isArray(series.points) || series.points.length === 0) {
+          return '<p class="chart-empty">No history for this service yet. It appears here once the hour rolls over.</p>';
+        }
+        const W = 320, H = 54, PAD = 2;
+        const n = Math.max(1, hours || series.points.length);
+        const bw = Math.max(1, (W - PAD * 2) / n);
+
+        // Buckets keyed by hour, so a missing hour leaves a hole rather than shifting the rest.
+        const byHour = new Map();
+        for (const p of series.points) byHour.set(p.hour_ts, p);
+        const lastHour = Math.max.apply(null, series.points.map((p) => p.hour_ts));
+        const firstHour = lastHour - (n - 1) * 3600;
+
+        let maxLat = 0;
+        for (const p of series.points) {
+          if (typeof p.latency_ms === 'number' && p.latency_ms > maxLat) maxLat = p.latency_ms;
+        }
+
+        const bars = [];
+        for (let i = 0; i < n; i++) {
+          const p = byHour.get(firstHour + i * 3600);
+          if (!p) continue; // the gap stays empty: nothing is drawn, which is the point
+          const total = (p.up || 0) + (p.deg || 0) + (p.down || 0);
+          if (total <= 0) continue;
+          const x = PAD + i * bw;
+          // Stacked, down at the bottom so a red sliver is visible against the baseline.
+          let y = H;
+          const seg = (count, cls) => {
+            if (!count) return;
+            const h = Math.max(1, (count / total) * H);
+            y -= h;
+            bars.push('<rect class="' + cls + '" x="' + x.toFixed(1) + '" y="' + y.toFixed(1) +
+                      '" width="' + bw.toFixed(1) + '" height="' + h.toFixed(1) + '"/>');
+          };
+          seg(p.down || 0, 'ch-down');
+          seg(p.deg || 0, 'ch-deg');
+          seg(p.up || 0, 'ch-up');
+        }
+
+        // A polyline through every latency point would draw straight across a gap and across the
+        // null-latency hours of an outage, claiming measurements nobody took. Segments break on
+        // either: a jump in the hour or an absent sample. Math.abs because the order the caller
+        // listed the hours in must not matter.
+        const segs = [];
+        let cur = [];
+        let prevHour = null;
+        for (const p of series.points) {
+          const jumped = prevHour !== null && Math.abs(p.hour_ts - prevHour) > 3600;
+          const noSample = typeof p.latency_ms !== 'number';
+          if (jumped || noSample) {
+            if (cur.length > 1) segs.push(cur.join(' '));
+            cur = [];
+          }
+          if (!noSample && maxLat > 0) {
+            const idx = (p.hour_ts - firstHour) / 3600;
+            if (idx >= 0 && idx < n) {
+              const x = PAD + idx * bw + bw / 2;
+              const ly = H - (p.latency_ms / maxLat) * (H - 6) - 3;
+              cur.push(x.toFixed(1) + ',' + ly.toFixed(1));
+            } else {
+              if (cur.length > 1) segs.push(cur.join(' '));
+              cur = [];
+            }
+          }
+          prevHour = p.hour_ts;
+        }
+        if (cur.length > 1) segs.push(cur.join(' '));
+
+        const lines = segs.map((pts) => '<polyline class="ch-lat" points="' + pts + '"/>').join('');
+        return '<div class="chart-wrap">' +
+          '<svg class="chart" viewBox="0 0 ' + W + ' ' + H + '" preserveAspectRatio="none" role="img" ' +
+          'aria-label="Uptime and latency over the last ' + n + ' hours">' +
+          bars.join('') + lines +
+          '</svg>' +
+          '<div class="chart-key">' +
+            '<span><i class="ch-key ch-up"></i>up</span>' +
+            '<span><i class="ch-key ch-deg"></i>degraded</span>' +
+            '<span><i class="ch-key ch-down"></i>down</span>' +
+            '<span><i class="ch-key ch-lat-key"></i>latency' +
+              (maxLat ? ' (max ' + Math.round(maxLat) + ' ms)' : '') + '</span>' +
+          '</div>' +
+        '</div>';
+      }
+
       function renderRam(ramMb) {
         const mb = Number(ramMb);
         // An unresolvable figure is shown as a dash, never silently dropped and never "0 MB":
@@ -3083,6 +3199,25 @@
             <div class="device-grid">${cards}</div>
           </div>
         `;
+      }
+
+      // Hourly series per service, keyed by id. Fetched separately from the snapshot so a slow or
+      // absent answer degrades to "no chart" rather than breaking the dashboard.
+      let seriesById = new Map();
+      let seriesHours = 720;
+
+      async function loadSeries() {
+        try {
+          const q = endpointFor('/api/history') + (endpointFor('/api/history').includes('?') ? '&' : '?') + 'days=30&series=1';
+          const r = await fetch(q, { cache: 'no-store' });
+          if (!r.ok) return;
+          const d = await r.json();
+          if (!d || !Array.isArray(d.series && d.series.services)) return;
+          const next = new Map();
+          for (const s of d.series.services) next.set(s.service_id, s);
+          seriesById = next;
+          seriesHours = d.series.hours || 720;
+        } catch (_) { /* no chart is a legitimate state */ }
       }
 
       function renderDashboard(data) {
@@ -3245,6 +3380,24 @@
                 </div>`;
             }
 
+            // The chart lives behind the card, opened by a click, and only when there is a series
+            // for this service. No new tab and no new navigation: the node and service already
+            // selected are the ones drawn.
+            let chartHtml = '';
+            const svcSeries = seriesById.get(svc.id);
+            if (svcSeries) {
+              chartHtml = `
+                <details class="card-chart">
+                  <summary>
+                    <span class="caret">
+                      <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"></polyline></svg>
+                    </span>
+                    Last ${seriesHours >= 48 ? Math.round(seriesHours / 24) + ' days' : seriesHours + ' hours'}
+                  </summary>
+                  ${renderSeriesChart(svcSeries, seriesHours)}
+                </details>`;
+            }
+
             const finalCardClass = `service-card ${cardStateClass}${isStale ? ' card-stale' : ''}`;
 
             return `
@@ -3275,7 +3428,8 @@
                 </div>
                 ${childrenHtml}
                 ${ctlHtml}
-              </article>
+                ${chartHtml}
+                </article>
             `;
           }).join('');
 
@@ -3415,7 +3569,10 @@
 
           elConnectionAlert.classList.remove('visible');
           renderDashboard(currentData);
-        } catch (err) {
+          // Charts arrive after the cards, so a missing series delays them and never blocks the
+          // snapshot. One repaint when the answer lands is enough.
+          ensureSeries();
+          } catch (err) {
           const snapTime = lastFetchTimeMs ? new Date(lastFetchTimeMs).toLocaleTimeString() : (currentData.timestamp ? new Date(currentData.timestamp * 1000).toLocaleTimeString() : 'cached');
           elConnectionAlertText.textContent = `Offline • Showing cached snapshot (${snapTime}). Reconnecting...`;
           elConnectionAlert.classList.add('visible');
@@ -3432,6 +3589,15 @@
             fetchStatus(true);
           }
         }
+      }
+
+      let seriesLoaded = false;
+      function ensureSeries() {
+        if (seriesLoaded) return;
+        seriesLoaded = true;
+        loadSeries().then(() => {
+          if (currentData) renderDashboard(currentData);
+        });
       }
 
       function startPollingLoop() {
