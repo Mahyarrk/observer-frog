@@ -2540,7 +2540,7 @@
       const API_BASE = (window.location.pathname.replace(/\/$/, '') || '');
       // Bump on every shell change. Declared before first use: a `const` referenced above its
       // declaration throws a TDZ error and takes the whole script down (it did).
-      const BUILD = 'of-62';
+      const BUILD = 'of-63';
       // Show the address actually in use, not a baked-in host.
       (function () {
         const el = document.getElementById('brand-url');
@@ -3589,7 +3589,9 @@
         monitoredIds = d.ids || [];
         // Called on a timer, so rebuild only when the set of services changed — otherwise the
         // Remove buttons are replaced under the operator's finger.
-        const stamp = JSON.stringify((d.services || []).map((s) => [s.id, s.port]));
+        // The name is part of the stamp: without it a rename changed the file and the list kept
+        // showing the old label until something else happened to rebuild it.
+        const stamp = JSON.stringify((d.services || []).map((s) => [s.id, s.port, s.name || '']));
         if (!force && stamp === servicesStamp) return;
         servicesStamp = stamp;
         box.textContent = '';
@@ -3612,6 +3614,27 @@
           det.className = 'settings-head-url';
           det.textContent = s.probe + '  ' + s.target + (s.ports ? '  [' + s.ports + ']' : '');
           meta.appendChild(nm); meta.appendChild(det);
+          // Display name only: the id is what the database, the ignore table and every
+          // report key on, so renaming here must never touch it.
+          const ren = document.createElement('button');
+          ren.className = 'settings-remove';
+          ren.type = 'button';
+          ren.textContent = 'Rename';
+          ren.addEventListener('click', async () => {
+            const note = document.getElementById('set-services-note');
+            const shown = s.name || s.id;
+            const next = window.prompt('Display name for ' + shown + ' (blank shows the id)', shown);
+            if (next === null) return;
+            try {
+              const r = await fetch('api/services/rename', {
+                method: 'POST', headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ id: s.id, name: next }),
+              });
+              const res = await r.json();
+              if (note) note.textContent = res.ok ? ('renamed to ' + res.name) : (res.error || 'rename failed');
+              loadServices(true);
+            } catch (e) { if (note) note.textContent = 'rename failed: ' + e; }
+          });
           const rm = document.createElement('button');
           rm.className = 'settings-remove';
           rm.type = 'button';
@@ -3628,7 +3651,7 @@
               loadServices(true);
             } catch (e) { if (note) note.textContent = 'remove failed: ' + e; }
           });
-          row.appendChild(meta); row.appendChild(rm);
+          row.appendChild(meta); row.appendChild(ren); row.appendChild(rm);
           box.appendChild(row);
         }
       }

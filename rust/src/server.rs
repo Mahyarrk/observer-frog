@@ -620,6 +620,7 @@ pub const DASHBOARD_ROUTES: &[&str] = &[
     "/api/services",
     "/api/services/add",
     "/api/services/remove",
+    "/api/services/rename",
     "/api/heads",
     "/api/pair",
     "/api/pair/ask",
@@ -1397,6 +1398,22 @@ fn route(
                 Err(e) => (400, json_ct, json_bytes(&json!({"ok": false, "error": e})), false),
             }
         }
+        ("POST", _) if normalized == "/api/services/rename" => {
+            if req.body.len() > MAX_BODY {
+                return (413, json_ct, json_bytes(&json!({"ok": false, "error": "body too large"})), false);
+            }
+            let body: Value = serde_json::from_slice(&req.body).unwrap_or(json!({}));
+            let id = body.get("id").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+            if id.is_empty() {
+                return (400, json_ct, json_bytes(&json!({"ok": false, "error": "missing id"})), false);
+            }
+            // Absent and empty both mean "no display name": the card falls back to the id.
+            let name = body.get("name").and_then(|v| v.as_str()).unwrap_or("");
+            match crate::settings::rename_service(&crate::settings::target(&app.cfg), &id, name) {
+                Ok(shown) => (200, json_ct, json_bytes(&json!({"ok": true, "id": id, "name": shown})), false),
+                Err(e) => (400, json_ct, json_bytes(&json!({"ok": false, "error": e})), false),
+            }
+        }
         ("POST", _) if normalized == "/api/services/remove" => {
             if req.body.len() > MAX_BODY {
                 return (413, json_ct, json_bytes(&json!({"ok": false, "error": "body too large"})), false);
@@ -1923,7 +1940,7 @@ mod tests {
             .filter(|r| DASHBOARD_ROUTES.contains(r))
             .collect();
         assert_eq!(shared, vec!["/api/report", "/api/health"]);
-        assert_eq!(DASHBOARD_ROUTES.len(), 26, "a route was added; classify it deliberately");
+        assert_eq!(DASHBOARD_ROUTES.len(), 27, "a route was added; classify it deliberately");
 
         // Auth routes are on the dashboard and split into public and session-required. Setup is
         // public but refuses once a password exists; status and login are public; the rest need a
