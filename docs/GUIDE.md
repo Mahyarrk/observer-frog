@@ -258,7 +258,9 @@ enabled = true
 url = "http://ntfy.example.net:2586"  # your own ntfy, or leave empty for https://ntfy.sh
 topic = "observer-frog"
 token_env = ""                      # name of an env var holding a bearer token, if you need one
-use_proxy = false                   # never route alerts through the proxy you monitor
+use_proxy = false                   # set true to send this route through a proxy you name below
+http_proxy = ""                     # x.x.x.x:yyyy — for networks that block this service
+socks_proxy = ""                    # x.x.x.x:yyyy — SimpleX speaks SOCKS5 only
 ```
 
 ```toml
@@ -268,6 +270,8 @@ enabled = true
 url = "https://hooks.example.net/frog"
 token_env = ""
 use_proxy = false
+http_proxy = ""
+socks_proxy = ""
 ```
 
 A webhook receives this JSON:

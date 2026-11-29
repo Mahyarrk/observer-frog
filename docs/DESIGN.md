@@ -192,7 +192,8 @@ Each has a test named after it. Numbers follow the original handoff so cross-ref
   different settings shape needs an argument first.
 - **I7b** A disabled sink is quiet, not absent. `enabled = false` stops publishing and greyes the
   card while preserving every field. Clearing the block is a separate, deliberate action.
-- **I8** No notifier goes through the monitored proxy; per-sink `use_proxy` overrides this once a
+- **I8** No notifier goes through a proxy unless the operator ticks it and names the endpoint; a
+  sink never inherits `HTTP_PROXY` from the environment. Per-sink `use_proxy` overrides this once a
   sink genuinely needs one. The default is off, because an alert routed through the thing being
   watched is silence during the outage that matters.
 - **I9** Self-monitoring starts only after the socket is bound.

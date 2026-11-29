@@ -188,7 +188,9 @@ changes → events_from_changes() → Digest → RateLimiter → deliver() → s
 - **`sink.enabled == false`** is skipped *here*, not at load, so switching a route on takes effect
   without editing the file again.
 
-`agent_for(use_proxy)` implements I8: a notification never goes through the proxy unless the sink
+`agent_for(sink)` implements I8: a notification never goes through a proxy unless the sink is ticked
+and names an endpoint (`http_proxy`, else `socks_proxy`). The choice is the operator's, because only
+they know whether their network blocks the route. It never reads `HTTP_PROXY` from the environment:
 opts in. A route that reports a proxy's death must not depend on that proxy.
 
 ### 6. The head receives it — `ingest::handle_report`

@@ -2562,7 +2562,7 @@
       const API_BASE = (window.location.pathname.replace(/\/$/, '') || '');
       // Bump on every shell change. Declared before first use: a `const` referenced above its
       // declaration throws a TDZ error and takes the whole script down (it did).
-      const BUILD = 'of-68';
+      const BUILD = 'of-69';
       // Show the address actually in use, not a baked-in host.
       (function () {
         const el = document.getElementById('brand-url');
@@ -4244,8 +4244,22 @@
               </label>
               <label class="settings-check">
                 <input type="checkbox" id="${id}-proxy" ${cfg && cfg.use_proxy ? 'checked' : ''}${dis} />
-                <span>Send through the proxy</span>
+                <span>Send through a proxy</span>
               </label>
+              <label class="settings-field">
+                <span>HTTP proxy (optional)</span>
+                <input type="text" id="${id}-http-proxy" spellcheck="false"${dis}
+                  placeholder="192.0.2.10:8080" value="${cfg ? String(cfg.http_proxy || '').replace(/"/g, '&quot;') : ''}" />
+              </label>
+              <label class="settings-field">
+                <span>SOCKS proxy (optional)</span>
+                <input type="text" id="${id}-socks-proxy" spellcheck="false"${dis}
+                  placeholder="192.0.2.10:1080" value="${cfg ? String(cfg.socks_proxy || '').replace(/"/g, '&quot;') : ''}" />
+              </label>
+              <p class="settings-hint">
+                Leave both empty if your network reaches this service directly. Fill one in only if
+                it is blocked where this node runs.
+              </p>
               <p class="settings-hint" style="color: var(--down-color);">
                 Off by default on purpose. An alert routed through the proxy it is watching stays
                 silent during exactly the outage that matters.
@@ -4378,6 +4392,8 @@
                 chat_id: route.chat ? val('chat_id') : '',
                 token_env: val('token'),
                 use_proxy: tick('proxy'),
+                http_proxy: val('http-proxy'),
+                socks_proxy: val('socks-proxy'),
               },
             }),
           });
