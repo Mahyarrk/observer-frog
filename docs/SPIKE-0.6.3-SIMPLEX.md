@@ -3,6 +3,10 @@
 **Verdict: BLOCKED on a client that does not exist on any of our machines. The transport question is
 answered; the ability to test it is not.**
 
+_Update: a client now exists and has been tested. The blocker is the network — every SMP relay answers
+the handshake and then ignores every command sent to it. See [BLOCKED-0.6.3-SIMPLEX.md](BLOCKED-0.6.3-SIMPLEX.md)
+for the evidence. The reasoning below still stands._
+
 Written before any code, which is what this version's WP1 asked for.
 
 ---
