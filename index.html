@@ -2540,7 +2540,7 @@
       const API_BASE = (window.location.pathname.replace(/\/$/, '') || '');
       // Bump on every shell change. Declared before first use: a `const` referenced above its
       // declaration throws a TDZ error and takes the whole script down (it did).
-      const BUILD = 'of-61';
+      const BUILD = 'of-62';
       // Show the address actually in use, not a baked-in host.
       (function () {
         const el = document.getElementById('brand-url');
@@ -2667,10 +2667,14 @@
         saveIgnoredServices();
         setLocalFlag('ignored', serviceId, wantIgnored);
         renderDashboard(currentData);
+        // The node is part of the identity of an ignore flag. Without it the server scopes the
+        // write to its own node id, so ignoring a service on a remote card wrote a row for the
+        // head's own machine and answered with the head's list — which the next render then
+        // adopted, visibly un-ignoring the thing that was just clicked.
         fetch(API_IGNORE_ENDPOINT, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ id: serviceId, ignored: wantIgnored })
+          body: JSON.stringify({ id: serviceId, ignored: wantIgnored, node: activeNode || undefined })
         }).then(r => r.json()).then(body => {
           if (body && Array.isArray(body.ignored_ids)) {
             ignoredServices = new Set(body.ignored_ids);
@@ -4535,7 +4539,10 @@
 
       async function fetchHistory(force) {
         try {
-          const res = await fetch(API_HISTORY_ENDPOINT + (force ? ('?_=' + Date.now()) : ''), { cache: 'no-store' });
+          // Same node as the Live tab. This was the one history read that stayed on the local
+          // node, so selecting a machine and opening History showed a different machine's numbers.
+          const hq = endpointFor('/api/history');
+          const res = await fetch(hq + (force ? (hq.includes('?') ? '&' : '?') + '_=' + Date.now() : ''), { cache: 'no-store' });
           if (!res.ok) throw new Error('HTTP ' + res.status);
           const body = await res.json();
           if (body && body.error) throw new Error(body.error);
