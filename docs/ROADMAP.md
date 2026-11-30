@@ -147,7 +147,7 @@ The detailed plan now lives in [PLAN-0.6.2-0.6.5.md](PLAN-0.6.2-0.6.5.md). The v
 | 0.6.2 | Telegram, through a BotFather bot | **shipped** |
 | 0.6.3 | SimpleX | **withdrawn — built, then removed.** The route worked end to end for sending but the bot's contact-approval flow never surfaced a request reliably, and the maintenance cost of supervising a third-party chat client outweighed the benefit. Code and docs deleted; the address published by any earlier bot is dead. |
 | 0.6.4 | Thirty days of uptime, drawn from `hourly_rollup` | **shipped** |
-| 0.6.5 | *(not used)* | — |
+| 0.6.5 | Cleanup | **shipped — SimpleX removed entirely, the notification routes reduced to ntfy, webhook and Telegram, and a newly added service now appears without a page reload** |
 | 0.7.0 | PWA install and web push on **iOS and Android** | not started |
 | 0.7.5 | Windows, gated on a machine actually existing | not started |
 

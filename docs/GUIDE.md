@@ -201,8 +201,8 @@ different port for that service rather than to edit the catalog. Two that bit on
 - **v2rayA** listens on `2017` for its web UI and only takes `20170`/`20171` once a proxy node is
   connected. On a machine already running Xray on those ports, install v2rayA and never connect a
   node there — the UI alone is enough to be discovered and monitored.
-- **SimpleX XFTP** defaults to `443`, which a web server probably owns. Set `port = 5224` in
-  `/etc/opt/simplex-xftp/file-server.ini`.
+- **Anything on 443.** A file or chat relay that defaults to `443` will collide with a web server;
+  give it its own port in its own config rather than editing the catalog here.
 
 **Old Python is sometimes required.** SearXNG does not build against Python 3.14, which Ubuntu 26.04
 ships. `uv venv --python 3.12` gives it what it wants without touching the system interpreter.
@@ -220,9 +220,9 @@ put Caddy, nginx, WireGuard or Tailscale in front if you would rather not manage
 
 No service control. There is no start or stop endpoint, so a bad token cannot restart anything.
 
-No public status pages and no notification zoo. Two routes: ntfy, and a generic webhook that accepts
-a JSON POST. ntfy is preferred because it can be self-hosted, which means it still works when the
-internet does not.
+No public status pages and no notification zoo. Three routes: ntfy, a Telegram bot, and a generic
+webhook that takes a JSON POST. ntfy is preferred because it can be self-hosted, which means it still
+works when the internet does not.
 
 No store-and-forward. A tail that cannot reach the head loses those samples rather than queueing
 them; there is no buffer to drain later.
@@ -235,11 +235,16 @@ job, because a name that changes with a checkbox is a name a restart cannot find
 Configure them in Settings, on the Notifications tab. That tab exists only on the head, because the
 head already sees every machine's services: a tail notifying too would duplicate every message.
 
-Two routes, one shape. Each has an enable tick, a URL, an optional token environment variable, and a
-proxy opt-in. ntfy also has a topic.
+Three routes, one shape. Each has an enable tick and a proxy opt-in; ntfy and the webhook also take a
+URL and an optional token, Telegram takes a bot token and an approved chat. ntfy adds a topic.
 
 **Send a test message** publishes through the real route code, so a test that succeeds means
 production will. It only appears on a route that is switched on.
+
+**The proxy is one setting for the whole node.** Settings → Proxy collects an HTTP endpoint and a SOCKS
+endpoint, and both are required once the box is ticked. Alerts reach their servers through the HTTP
+one. Off is the default on purpose: an alert routed through the tunnel it is watching goes quiet
+during exactly the outage you wanted to hear about.
 
 What it proves, and what it cannot: a success means the ntfy server took the message. It does not
 mean a device received it, because nothing in the protocol reports subscribers. If nothing appears on

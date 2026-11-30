@@ -54,22 +54,25 @@ flipping a switch in Settings takes effect within seconds instead of at the next
 
 # Files, in the order you should learn them
 
+Line counts are approximate and drift with every commit; treat them as a sense of scale, not a
+specification.
+
 | File | Lines | One sentence |
 |---|---|---|
 | `main.rs` | 519 | CLI dispatch; every subcommand starts here |
-| `config.rs` | 639 | TOML → validated structs; the `Watcher` that reloads on mtime |
+| `config.rs` | 738 | TOML → validated structs; the `Watcher` that reloads on mtime |
 | `probes.rs` | 573 | The five probe kinds; every "is it up" answer comes from `run()` |
 | `poller.rs` | 382 | One wave: process snapshot, bounded concurrency, memory attribution |
-| `state.rs` | 776 | The state machine — confirmations, incidents, rollups, transitions |
-| `db.rs` | 745 | Schema v10, the migration ladder, retention |
-| `server.rs` | 1947 | The HTTP server, all routes, auth gate, TLS upload |
-| `runtime.rs` | 411 | Threads: poll wave, silence sweeper, advertisement |
-| `notify.rs` | 780 | Event rendering, digest, rate limit, ntfy + telegram + webhook senders |
+| `state.rs` | 834 | The state machine — confirmations, incidents, rollups, transitions |
+| `db.rs` | 806 | Schema v10, the migration ladder, retention |
+| `server.rs` | 2133 | The HTTP server, all routes, auth gate, TLS upload |
+| `runtime.rs` | 533 | Threads: poll wave, silence sweeper, advertisement |
+| `notify.rs` | 1103 | Event rendering, digest, rate limit, ntfy + telegram + webhook senders |
 | `tail.rs` | 340 | Build a report, post it, classify the answer as `Outcome` |
 | `ingest.rs` | 533 | Head side of a report: token → node, parse, apply |
 | `silence.rs` | 283 | A quiet node becomes `unavailable`, never `down` |
-| `auth.rs` | 540 | bcrypt password, HMAC session cookie, constant-time compare |
-| `settings.rs` | 702 | Surgical TOML editing — every GUI write goes through here |
+| `auth.rs` | 575 | bcrypt password, HMAC session cookie, constant-time compare |
+| `settings.rs` | 1039 | Surgical TOML editing — every GUI write goes through here |
 | `pair.rs` | 435 | The pairing handshake, both sides |
 | `discover.rs` | 440 | Socket table → what is listening; catalog candidates |
 | `catalog.rs` | 315 | The 23-entry shipped catalog, embedded at build time |
@@ -363,7 +366,7 @@ function a future automatic-discovery feature would use — but nothing calls it
 | You want to | Change |
 |---|---|
 | add a probe kind | `probes::run`'s match arm **and** `PROBES` in `config.rs` |
-| add a notification channel | `SINK_TYPES` in `config.rs`, a `publish_*` in `notify.rs`, a branch in `Notifier::deliver`, the per-route wording in `/api/notify/test`, a field in `rebuild_sink`, a card in `index.html` — and if that channel's error text can carry its secret, redact it as `publish_telegram` does |
+| add a notification channel | `SINK_TYPES` in `config.rs`, a `publish_*` in `notify.rs`, a branch in `Notifier::deliver`, the per-route wording in `/api/notify/test`, a field in `rebuild_sink`, a card in `index.html` — and if the channel keeps its credentials outside the config file (as Telegram does, in the database), add a `route_for` case so delivery is not skipped when no config block exists. If its error text can carry a secret, redact it as `publish_telegram` does |
 | add a service to the catalog | `catalog/services.toml` only — the parser needs no change |
 | add an API route | the match arm in `server::route` **and** `DASHBOARD_ROUTES` |
 | change the schema | a new `if version < N` block in `db::init`, bump `SCHEMA_VERSION`, and a test that climbs from the previous version |

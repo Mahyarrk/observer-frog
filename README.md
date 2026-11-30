@@ -57,17 +57,25 @@ observer-frog discover             # what is running on this machine right now
 ```
 
 The same actions are behind the gear icon in the header, in the Services tab, with custom ports
-and removal.
+and removal. Adding one probes it before writing it, so you cannot end up watching a port nobody
+is listening on, and the card appears straight after the add rather than after a reload.
 
 ## Notifications
 
 The head can tell you when something goes down, through an ntfy server you run, a Telegram bot you
-created with @BotFather, or any URL that takes
-a JSON POST. Both live in Settings, on the Notifications tab, and both work the same way: a tick, an
-address, and a test button that sends a real message so you find out now rather than during an outage.
+created with @BotFather, or any URL that takes a JSON POST. All three live in Settings, on the
+Notifications tab, and share one shape: a tick, an address, and a test button that sends a real
+message so you find out now rather than during an outage.
+
+A service only tells you it is down once it has failed four polls in a row, which is roughly two
+minutes at the default interval. That is deliberate: one slow probe is not an outage.
 
 A machine that reports to a head also notices when that head stops answering, and says so once. That
 is the one failure a head cannot report about itself.
+
+If a proxy is the only way out of your network, Settings → Proxy sets one for the node and every
+alert route uses it. Off by default, because an alert that travels through the tunnel it is watching
+stays quiet during the outage you most wanted to hear about.
 
 Thirty days of uptime and latency are drawn per service from an hourly rollup, with gaps drawn as
 gaps rather than filled in.
