@@ -98,11 +98,6 @@ pub struct Sink {
     pub simplex_address: String,
     /// Local port for the bot's API. 0 asks the OS for a free one.
     pub simplex_port: u16,
-    /// Extra relays to try before the built-in list, as full `smp://<key>@host` addresses.
-    ///
-    /// A self-hosted server is an operator's own infrastructure, and its address is host-specific,
-    /// so it can never live in the source. Empty means "use the built-in list only".
-    pub simplex_relays: String,
 }
 
 impl Config {
@@ -430,7 +425,6 @@ fn as_sink(raw: &toml::Table, where_: &str) -> Result<Sink, ConfigError> {
         topic: str_of(raw.get("topic")),
         chat_id: str_of(raw.get("chat_id")),
         token_env: str_of(raw.get("token_env")),
-        simplex_relays: str_of(raw.get("simplex_relays")),
         use_proxy: bool_of(raw.get("use_proxy"), false),
         socks_proxy: str_of(raw.get("socks_proxy")),
         http_proxy: str_of(raw.get("http_proxy")),
