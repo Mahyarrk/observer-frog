@@ -265,6 +265,64 @@ fn rebuild_sink(old: &[String], kind: &str, fields: &serde_json::Value) -> Vec<S
     out
 }
 
+/// One proxy for the whole node, written into every `[[sink]]` block.
+///
+/// The config format keeps proxy state per route, so a single operator-facing setting has to fan out.
+/// Doing it here rather than in the sinks means each sink still decides which endpoint it needs
+/// (`proxy_endpoint()`), and a new sink inherits the proxy without extra plumbing.
+fn write_proxy(text: &str, on: bool, http: &str, socks: &str) -> String {
+    // Split into blocks, rewrite the proxy keys inside each [[sink]], leave everything else alone.
+    let mut out: Vec<String> = Vec::new();
+    let mut block: Vec<String> = Vec::new();
+    let mut in_sink = false;
+
+    let flush = |block: &mut Vec<String>, out: &mut Vec<String>, in_sink: bool| {
+        if !in_sink {
+            out.append(block);
+            return;
+        }
+        // Drop the three keys we own, wherever they sit in the block.
+        block.retain(|l| {
+            let k = l.trim().split_once('=').map(|(a, _)| a.trim()).unwrap_or("");
+            !matches!(k, "use_proxy" | "http_proxy" | "socks_proxy")
+        });
+        let mut lines = std::mem::take(block);
+        lines.push(format!("use_proxy = {on}"));
+        if !http.trim().is_empty() {
+            lines.push(format!("http_proxy = {:?}", http.trim()));
+        }
+        if !socks.trim().is_empty() {
+            lines.push(format!("socks_proxy = {:?}", socks.trim()));
+        }
+        out.append(&mut lines);
+    };
+
+    for line in text.lines() {
+        let t = line.trim();
+        if t == "[[sink]]" {
+            flush(&mut block, &mut out, in_sink);
+            block.clear();
+            in_sink = true;
+            block.push("[[sink]]".to_string());
+            continue;
+        }
+        // A new table of any other kind ends the sink we were in.
+        if t.starts_with('[') && in_sink {
+            flush(&mut block, &mut out, in_sink);
+            block.clear();
+            in_sink = false;
+        }
+        block.push(line.to_string());
+    }
+    flush(&mut block, &mut out, in_sink);
+
+    let mut s = out.join("\n");
+    if !s.ends_with('\n') {
+        s.push('\n');
+    }
+    s
+}
+
 fn write(path: &Path, text: &str) -> Result<(), String> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
@@ -300,28 +358,39 @@ pub fn apply(path: &Path, changes: &serde_json::Value) -> Result<Vec<String>, St
 
     // A route's settings arrive as `{"sink": {"kind": "ntfy", "enabled": true, ...}}`. A null sink
     // means the operator cleared that route, which is the only case that deletes the block.
-    if let Some(sink) = changes.get("sink") {
-        let kind = sink.get("kind").and_then(|v| v.as_str()).unwrap_or("");
-        // A ticked proxy with a missing endpoint is a configuration that cannot work, and it would
-        // only surface as silence during the outage it was meant to survive. Refuse it here as well
-        // as in the page: the API is reachable without the page.
-        if sink.get("use_proxy").and_then(|v| v.as_bool()) == Some(true) {
-            let missing: Vec<&str> = ["http_proxy", "socks_proxy"]
+    // The Proxy tab sets one proxy for the whole node, so it is one setting rather than a field on
+    // every route: `{"proxy": {"use_proxy": true, "http_proxy": "...", "socks_proxy": "..."}}`.
+    // Both endpoints are required when ticked, because each sink uses a different one — ntfy,
+    // webhook and Telegram speak HTTP, SimpleX speaks SOCKS5 only.
+    if let Some(proxy) = changes.get("proxy") {
+        let on = proxy.get("use_proxy").and_then(|v| v.as_bool()).unwrap_or(false);
+        let field = |k: &str| {
+            proxy
+                .get(k)
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_string()
+        };
+        if on {
+            let missing: Vec<&str> = [("http_proxy", field("http_proxy")), ("socks_proxy", field("socks_proxy"))]
                 .into_iter()
-                .filter(|k| {
-                    sink.get(*k)
-                        .and_then(|v| v.as_str())
-                        .map(|s| s.trim().is_empty())
-                        .unwrap_or(true)
-                })
+                .filter(|(_, v)| v.is_empty())
+                .map(|(k, _)| k)
                 .collect();
             if !missing.is_empty() {
                 return Err(format!(
-                    "the proxy is ticked, so both endpoints are required: {} is empty",
+                    "the proxy is on, so both endpoints are required: {} is empty",
                     missing.join(" and ")
                 ));
             }
         }
+        text = write_proxy(&text, on, &field("http_proxy"), &field("socks_proxy"));
+        note(&mut changed, "proxy");
+    }
+
+    if let Some(sink) = changes.get("sink") {
+        let kind = sink.get("kind").and_then(|v| v.as_str()).unwrap_or("");
         if !crate::config::SINK_TYPES.contains(&kind) && !sink.is_null() {
             return Err(format!(
                 "unknown sink type {kind:?}; expected one of {}",
@@ -881,35 +950,70 @@ mod tests {
 }
 
 #[cfg(test)]
-mod proxy_required_tests {
+mod proxy_tab_tests {
     use super::*;
 
-    #[test]
-    fn a_ticked_proxy_without_both_endpoints_is_refused() {
-        let dir = std::env::temp_dir().join(format!("of-proxyreq-{}", std::process::id()));
+    fn scratch(name: &str, body: &str) -> (std::path::PathBuf, std::path::PathBuf) {
+        let dir = std::env::temp_dir().join(format!("of-proxy-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let p = dir.join("config.toml");
-        std::fs::write(&p, "poll_interval = 30\n[[sink]]\ntype = \"ntfy\"\n\n").unwrap();
+        std::fs::write(&p, body).unwrap();
+        (dir, p)
+    }
 
-        // Neither endpoint.
-        let both = serde_json::json!({"sink": {"kind": "ntfy", "use_proxy": true,
+    #[test]
+    fn one_proxy_reaches_every_route() {
+        let (dir, p) = scratch(
+            "fanout",
+            "poll_interval = 30\n\n[[sink]]\ntype = \"ntfy\"\ntopic = \"x\"\n\n\
+             [[sink]]\ntype = \"telegram\"\nchat_id = \"1\"\n\n\
+             [[sink]]\ntype = \"simplex\"\nsimplex_port = 5225\n",
+        );
+        let set = serde_json::json!({"proxy": {"use_proxy": true,
+            "http_proxy": "192.0.2.10:8080", "socks_proxy": "192.0.2.10:1080"}});
+        apply(&p, &set).unwrap();
+
+        let text = std::fs::read_to_string(&p).unwrap();
+        // Three routes, each carrying both endpoints and the switch.
+        assert_eq!(text.matches("use_proxy = true").count(), 3, "{text}");
+        assert_eq!(text.matches("http_proxy = \"192.0.2.10:8080\"").count(), 3, "{text}");
+        assert_eq!(text.matches("socks_proxy = \"192.0.2.10:1080\"").count(), 3, "{text}");
+        // Nothing else was disturbed.
+        assert!(text.contains("poll_interval = 30"));
+        assert!(text.contains("topic = \"x\""));
+        assert!(text.contains("chat_id = \"1\""));
+        assert!(text.contains("simplex_port = 5225"));
+
+        // Turning it off clears the switch everywhere but keeps the endpoints, so switching back on
+        // needs no retyping.
+        let off = serde_json::json!({"proxy": {"use_proxy": false,
+            "http_proxy": "192.0.2.10:8080", "socks_proxy": "192.0.2.10:1080"}});
+        apply(&p, &off).unwrap();
+        let text = std::fs::read_to_string(&p).unwrap();
+        assert_eq!(text.matches("use_proxy = false").count(), 3, "{text}");
+        assert_eq!(text.matches("use_proxy = true").count(), 0, "{text}");
+        assert_eq!(text.matches("socks_proxy").count(), 3, "{text}");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_proxy_on_without_both_endpoints_is_refused() {
+        let (dir, p) = scratch("required", "[[sink]]\ntype = \"ntfy\"\n");
+
+        let both = serde_json::json!({"proxy": {"use_proxy": true,
             "http_proxy": "", "socks_proxy": ""}});
         let e = apply(&p, &both).unwrap_err();
         assert!(e.contains("http_proxy") && e.contains("socks_proxy"), "{e}");
 
-        // Only one.
-        let one = serde_json::json!({"sink": {"kind": "ntfy", "use_proxy": true,
-            "http_proxy": "127.0.0.1:8080", "socks_proxy": "  "}});
+        let one = serde_json::json!({"proxy": {"use_proxy": true,
+            "http_proxy": "192.0.2.10:8080", "socks_proxy": "   "}});
         let e = apply(&p, &one).unwrap_err();
         assert!(e.contains("socks_proxy") && !e.contains("http_proxy is empty"), "{e}");
 
-        // Both present is accepted.
-        let ok = serde_json::json!({"sink": {"kind": "ntfy", "use_proxy": true,
-            "http_proxy": "127.0.0.1:8080", "socks_proxy": "127.0.0.1:1080"}});
-        assert!(apply(&p, &ok).is_ok());
-
-        // Unticked needs neither.
-        let off = serde_json::json!({"sink": {"kind": "ntfy", "use_proxy": false,
+        // Off needs neither, and must not error.
+        let off = serde_json::json!({"proxy": {"use_proxy": false,
             "http_proxy": "", "socks_proxy": ""}});
         assert!(apply(&p, &off).is_ok());
 
