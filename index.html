@@ -2618,7 +2618,7 @@
       const API_BASE = (window.location.pathname.replace(/\/$/, '') || '');
       // Bump on every shell change. Declared before first use: a `const` referenced above its
       // declaration throws a TDZ error and takes the whole script down (it did).
-      const BUILD = 'of-80';
+      const BUILD = 'of-81';
       // Show the address actually in use, not a baked-in host.
       (function () {
         const el = document.getElementById('brand-url');
@@ -3968,6 +3968,11 @@
           const d = await r.json();
           if (note) note.textContent = d.ok ? ('added ' + cid) : (d.error || 'add failed');
           if (d.ok) {
+            // A new service has no probed row yet, so the dashboard snapshot omits it until the next
+            // 30s wave. Force one now, then re-read: otherwise the add looks like it did nothing
+            // until the operator reloads the whole page.
+            await fetch(POLL_ENDPOINT, { cache: 'no-store' }).catch(() => {});
+            await fetchStatus(true);
             loadServices(true);
             loadCandidates();
           }
@@ -4898,6 +4903,9 @@
             if (note) note.textContent = d.ok ? ('added ' + cid) : (d.error || 'add failed');
             if (d.ok) {
               if (port) port.value = '';
+              // Same reason as the other add path: probe now, or the card is missing until a wave.
+              await fetch(POLL_ENDPOINT, { cache: 'no-store' }).catch(() => {});
+              await fetchStatus(true);
               loadServices(true).then(() => renderPickerMenu());
             }
           } catch (e) {
