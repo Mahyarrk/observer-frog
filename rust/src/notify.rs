@@ -271,8 +271,12 @@ impl RateLimiter {
 /// belongs to whoever runs the node, because only they know whether their network blocks the route.
 impl Sink {
     /// The proxy to use, or None for a direct send. Ticked and given an endpoint, or nothing.
+    ///
+    /// A loopback target is never proxied, whatever the setting says: ntfy or a webhook on this
+    /// machine is reached directly, and sending it through the tunnel would put the alert behind
+    /// the connection it is meant to report on.
     pub fn proxy_endpoint(&self) -> Option<&str> {
-        if !self.use_proxy {
+        if !self.use_proxy || self.targets_loopback() {
             return None;
         }
         let http = self.http_proxy.trim();
@@ -281,6 +285,26 @@ impl Sink {
         }
         let socks = self.socks_proxy.trim();
         if socks.is_empty() { None } else { Some(socks) }
+    }
+}
+
+impl Sink {
+    /// True when this sink's own address is on this machine.
+    fn targets_loopback(&self) -> bool {
+        let raw = self.url.trim();
+        if raw.is_empty() {
+            return false;
+        }
+        let after_scheme = raw.split_once("://").map(|(_, r)| r).unwrap_or(raw);
+        let host_port = after_scheme.split(['/', '?']).next().unwrap_or(after_scheme);
+        // Credentials, if any, precede an `@` that is not part of the host.
+        let host_port = host_port.rsplit_once('@').map(|(_, r)| r).unwrap_or(host_port);
+        let host = if host_port.starts_with('[') {
+            host_port.split(']').next().unwrap_or(host_port).trim_start_matches('[')
+        } else {
+            host_port.split(':').next().unwrap_or(host_port)
+        };
+        matches!(host, "127.0.0.1" | "localhost" | "::1" | "0.0.0.0")
     }
 }
 
@@ -610,8 +634,21 @@ impl Notifier {
     fn deliver(&mut self, event: &Event) -> bool {
         let mut sent = false;
         // Clone what we need so the borrow of self.sinks does not outlive the failure push.
-        let sinks = self.sinks.clone();
+        let mut sinks = self.sinks.clone();
         let topics = self.topics.clone();
+        // Telegram is configured in the database (token + approved chats), so it must be delivered
+        // even when the config file has no telegram block. That mismatch silently dropped every
+        // alert for an approved chat that the GUI had just shown as receiving them.
+        if let Some(path) = &self.db_path {
+            let has_block = sinks.iter().any(|s| s.kind == "telegram");
+            if !has_block && crate::telegram::token(path).is_some() {
+                sinks.push(crate::config::Sink {
+                    kind: "telegram".into(),
+                    enabled: true,
+                    ..Default::default()
+                });
+            }
+        }
         for sink in &sinks {
             // A disabled route is configured but silent. Skipped here rather than filtered at
             // load, so switching one on takes effect without touching the file again.
@@ -621,7 +658,10 @@ impl Notifier {
             if sink.kind == "ntfy" {
                 let topic = topics.get("ntfy").cloned().unwrap_or_else(|| sink.topic.clone());
                 match publish_ntfy(sink, &topic, event) {
-                    Ok(_) => sent = true,
+                    Ok(_) => {
+                        sent = true;
+                        eprintln!("ntfy sent: {} ({})", event.title, topic);
+                    }
                     Err(info) => {
                         self.failures.push(format!("ntfy {}: {info}", sink_ntfy_base(sink)));
                         eprintln!("ntfy publish failed: {info}");
@@ -641,7 +681,10 @@ impl Notifier {
                 }
                 for chat in &chats {
                     match publish_telegram_with(sink, &token, chat, event) {
-                        Ok(_) => sent = true,
+                        Ok(_) => {
+                            sent = true;
+                            eprintln!("telegram sent: {} to {chat}", event.title);
+                        }
                         Err(info) => {
                             // The base url only: the token is in the path and must never reach a log.
                             self.failures.push(format!("telegram {chat}: {info}"));
@@ -880,6 +923,35 @@ mod telegram_tests {
 #[cfg(test)]
 mod webhook_tests {
     use super::*;
+
+    /// A loopback sink is reached directly whatever the switch says: proxying ntfy on this machine
+    /// puts the alert behind the tunnel it is watching.
+    #[test]
+    fn a_loopback_sink_never_uses_the_proxy() {
+        // Owned return: proxy_endpoint borrows the sink, so the sink must outlive the call.
+        let ep = |url: &str| -> Option<String> {
+            let s = Sink {
+                use_proxy: true,
+                http_proxy: "192.0.2.10:8080".into(),
+                socks_proxy: "192.0.2.10:1080".into(),
+                url: url.into(),
+                ..Default::default()
+            };
+            s.proxy_endpoint().map(|v| v.to_string())
+        };
+        for local in [
+            "http://127.0.0.1:2586",
+            "http://localhost:2586/t",
+            "https://127.0.0.1:8443/alive",
+            "http://[::1]:2586",
+        ] {
+            assert_eq!(ep(local), None, "{local} must not be proxied");
+        }
+        // A remote target still uses it, which is the whole point of the setting.
+        let want = Some("192.0.2.10:8080".to_string());
+        assert_eq!(ep("https://api.telegram.org"), want);
+        assert_eq!(ep("https://ntfy.example.com/x"), Some("192.0.2.10:8080".to_string()));
+    }
 
     #[test]
     fn the_proxy_is_used_only_when_ticked_and_given_an_endpoint() {
