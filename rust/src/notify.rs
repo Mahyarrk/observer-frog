@@ -76,7 +76,7 @@ pub fn watchdog_event(signal: &crate::watchdog::Signal, head_name: &str, why: &s
 /// Silence is handled first and returns early for those changes: a node going quiet produces one
 /// transition per service, and paging seventeen times for one dropped wifi link is the behaviour
 /// this whole notification layer exists to prevent.
-pub fn events_from_changes(changes: &[Change], dashboard_url: &str) -> Vec<Event> {
+pub fn events_from_changes(changes: &[Change], dashboard_url: &str, db_path: Option<&std::path::Path>) -> Vec<Event> {
     let mut events = Vec::new();
 
     // A node that went silent: one message, naming the node and how many services.
@@ -131,13 +131,13 @@ pub fn events_from_changes(changes: &[Change], dashboard_url: &str) -> Vec<Event
         if c.is_outage() {
             let suffix = if c.ignored { " (ignored)" } else { "" };
             events.push(Event {
-                title: format!("{} is down{}", c.name, suffix),
+                title: format!("🔴 {} is down{}", c.name, suffix),
                 head: String::new(),
                 message: format!(
-                    "{}\nnode {} · {}",
+                    "{}\n🖥  {}\n🕒 {}",
                     if c.detail.is_empty() { "no detail" } else { &c.detail },
-                    c.node_id,
-                    c.group
+                    device_of(db_path, &c.node_id),
+                    stamp_of(c.ts)
                 ),
                 priority: PRIORITY_OUTAGE,
                 tags: vec!["rotating_light".into(), c.service_id.clone()],
@@ -145,13 +145,13 @@ pub fn events_from_changes(changes: &[Change], dashboard_url: &str) -> Vec<Event
             });
         } else if c.is_recovery() {
             events.push(Event {
-                title: format!("{} recovered", c.name),
+                title: format!("🟢 {} recovered", c.name),
                 head: String::new(),
                 message: format!(
-                    "{}\nnode {} · {}",
+                    "{}\n🖥  {}\n🕒 {}",
                     if c.detail.is_empty() { "healthy again" } else { &c.detail },
-                    c.node_id,
-                    c.group
+                    device_of(db_path, &c.node_id),
+                    stamp_of(c.ts)
                 ),
                 priority: PRIORITY_RECOVERY,
                 tags: vec!["white_check_mark".into(), c.service_id.clone()],
@@ -160,6 +160,26 @@ pub fn events_from_changes(changes: &[Change], dashboard_url: &str) -> Vec<Event
         }
     }
     events
+}
+
+/// The machine as a reader knows it. `watchdog` is an id, not a name: on the phone it reads as a
+/// stray word, so the hostname the node reported is what we print.
+fn device_of(db_path: Option<&std::path::Path>, node_id: &str) -> String {
+    let named = db_path.and_then(|p| crate::db::node_label(p, node_id));
+    match named {
+        Some(h) if !h.trim().is_empty() => h,
+        _ => node_id.to_string(),
+    }
+}
+
+/// `HH:MM` in this machine's local time. A bare epoch is precise and unreadable; a person reading an
+/// alert wants to know roughly when, and the dashboard has the exact figure.
+fn stamp_of(ts: i64) -> String {
+    if ts <= 0 {
+        return String::new();
+    }
+    let (h, m) = crate::db::local_hm(ts);
+    format!("{h:02}:{m:02}")
 }
 
 /// Buffers events for a short window so a mass outage is one page instead of thirty.
@@ -353,7 +373,14 @@ pub fn publish_ntfy(sink: &Sink, topic: &str, event: &Event) -> Result<i32, Stri
         std::env::var(&sink.token_env).unwrap_or_default()
     };
 
-    let ascii_title: String = event.title.chars().filter(|c| c.is_ascii()).collect();
+    // ntfy takes the title from a header, so anything outside ASCII is dropped by the transport.
+    // The emoji therefore lives in the body, which is UTF-8 plain text and survives.
+    let ascii_title: String = event.title
+        .chars()
+        .filter(|c| c.is_ascii())
+        .collect::<String>()
+        .trim()
+        .to_string();
     let title: String = ascii_title.chars().take(120).collect();
 
     let url = format!("{}/{}", sink_ntfy_base(sink), topic);
@@ -591,7 +618,7 @@ impl Notifier {
     }
 
     pub fn submit(&mut self, changes: &[Change]) {
-        for e in events_from_changes(changes, &self.dashboard_url) {
+        for e in events_from_changes(changes, &self.dashboard_url, self.db_path.as_deref()) {
             self.digest.add(e);
         }
     }
@@ -685,7 +712,12 @@ impl Notifier {
                 };
                 let token = crate::telegram::token(path).unwrap_or_default();
                 let chats = crate::telegram::approved(path);
-                if token.is_empty() || chats.is_empty() {
+                if token.is_empty() {
+                    eprintln!("telegram skipped: no token stored (for {})", event.title);
+                    continue;
+                }
+                if chats.is_empty() {
+                    eprintln!("telegram skipped: no approved chat (for {})", event.title);
                     continue;
                 }
                 for chat in &chats {
@@ -757,16 +789,22 @@ mod tests {
     fn first_sighting_never_pages() {
         let mut c = change("a", "new", "down");
         c.first_sighting = true;
-        assert!(events_from_changes(&[c], "").is_empty());
+        assert!(events_from_changes(&[c], "", None).is_empty());
     }
 
     #[test]
     fn outage_and_recovery_render() {
-        let ev = events_from_changes(&[change("a", "up", "down")], "http://d/");
-        assert_eq!(ev[0].title, "A is down");
+        let ev = events_from_changes(&[change("a", "up", "down")], "http://d/", None);
+        // The emoji is the state at a glance; the words still have to say what happened.
+        assert!(ev[0].title.starts_with('🔴'), "{}", ev[0].title);
+        assert!(ev[0].title.contains("A is down"), "{}", ev[0].title);
         assert_eq!(ev[0].priority, PRIORITY_OUTAGE);
-        let ev2 = events_from_changes(&[change("a", "down", "up")], "http://d/");
-        assert_eq!(ev2[0].title, "A recovered");
+        // The body names the machine and the time, not the internal node id plus a group label.
+        assert!(ev[0].message.contains('🖥'), "{}", ev[0].message);
+        assert!(ev[0].message.contains("🕒"), "{}", ev[0].message);
+        let ev2 = events_from_changes(&[change("a", "down", "up")], "http://d/", None);
+        assert!(ev2[0].title.starts_with('🟢'), "{}", ev2[0].title);
+        assert!(ev2[0].title.contains("A recovered"), "{}", ev2[0].title);
         assert_eq!(ev2[0].priority, PRIORITY_RECOVERY);
     }
 
@@ -780,7 +818,7 @@ mod tests {
                 c
             })
             .collect();
-        let events = events_from_changes(&changes, "");
+        let events = events_from_changes(&changes, "", None);
         assert_eq!(events.len(), 1, "silence must collapse to one message");
         assert!(events[0].title.contains("stopped reporting"));
         assert!(events[0].message.contains("17 service(s)"));
@@ -795,7 +833,7 @@ mod tests {
                 c
             })
             .collect();
-        let events = events_from_changes(&changes, "");
+        let events = events_from_changes(&changes, "", None);
         assert_eq!(events.len(), 1);
         assert!(events[0].title.contains("reporting again"));
     }
@@ -805,7 +843,7 @@ mod tests {
         // The whole point: a silent node is not a broken service.
         let mut c = change("nginx", "up", "unavailable");
         c.to_state = "unavailable".into();
-        let events = events_from_changes(&[c], "");
+        let events = events_from_changes(&[c], "", None);
         assert_eq!(events.len(), 1);
         assert!(!events[0].title.contains("is down"), "silence must not read as an outage");
         assert_eq!(events[0].tags[0], "grey_question");
