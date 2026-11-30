@@ -720,6 +720,18 @@
     .settings-btn:hover { background: var(--bg-card-hover); }
     .settings-btn:active { background: var(--bg-card-hover); transform: translateY(1px); }
     .settings-btn:disabled { opacity: .5; cursor: default; }
+    /* A field that cannot be edited has to look that way, or the operator types into it and
+       concludes the page is broken. */
+    .settings-field input:disabled {
+      opacity: .45;
+      cursor: not-allowed;
+      background: color-mix(in srgb, var(--card) 70%, #000 30%);
+    }
+    .settings-proxy-block {
+      margin-top: 14px;
+      padding-top: 12px;
+      border-top: 1px solid var(--border);
+    }
     .settings-heads { display: flex; flex-direction: column; gap: 8px; }
     .settings-add { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
     .settings-select, .settings-add input {
@@ -2564,7 +2576,7 @@
       const API_BASE = (window.location.pathname.replace(/\/$/, '') || '');
       // Bump on every shell change. Declared before first use: a `const` referenced above its
       // declaration throws a TDZ error and takes the whole script down (it did).
-      const BUILD = 'of-70';
+      const BUILD = 'of-71';
       // Show the address actually in use, not a baked-in host.
       (function () {
         const el = document.getElementById('brand-url');
@@ -4362,6 +4374,9 @@
         const id = 'route-' + route.kind;
         const enabled = !!(cfg && cfg.enabled);
         const dis = enabled ? '' : ' disabled';
+        // The proxy is its own switch: its fields are usable only when it is ticked, and only when
+        // the route itself is on.
+        const proxyOn = enabled && !!(cfg && cfg.use_proxy);
         return `
           <div class="settings-subcard" id="${id}">
             <div class="settings-route-head">
@@ -4396,28 +4411,6 @@
                 <input type="text" id="${id}-token" spellcheck="false"${dis}
                   placeholder="OF_NTFY_TOKEN" value="${cfg ? String(cfg.token_env || '').replace(/"/g, '&quot;') : ''}" />
               </label>
-              <label class="settings-check">
-                <input type="checkbox" id="${id}-proxy" ${cfg && cfg.use_proxy ? 'checked' : ''}${dis} />
-                <span>Send through a proxy</span>
-              </label>
-              <label class="settings-field">
-                <span>HTTP proxy (optional)</span>
-                <input type="text" id="${id}-http-proxy" spellcheck="false"${dis}
-                  placeholder="192.0.2.10:8080" value="${cfg ? String(cfg.http_proxy || '').replace(/"/g, '&quot;') : ''}" />
-              </label>
-              <label class="settings-field">
-                <span>SOCKS proxy (optional)</span>
-                <input type="text" id="${id}-socks-proxy" spellcheck="false"${dis}
-                  placeholder="192.0.2.10:1080" value="${cfg ? String(cfg.socks_proxy || '').replace(/"/g, '&quot;') : ''}" />
-              </label>
-              <p class="settings-hint">
-                Leave both empty if your network reaches this service directly. Fill one in only if
-                it is blocked where this node runs.
-              </p>
-              <p class="settings-hint" style="color: var(--down-color);">
-                Off by default on purpose. An alert routed through the proxy it is watching stays
-                silent during exactly the outage that matters.
-              </p>
               <div class="settings-route-actions">
                 <button class="settings-btn" id="${id}-save" type="button"${dis}>Save</button>
                 <button class="settings-btn" id="${id}-test" type="button"${dis}>Send a test message</button>
@@ -4426,6 +4419,40 @@
               <p class="settings-note" id="${id}-note"></p>
             </div>
             <p class="settings-hint">${route.hint}</p>
+            <div class="settings-proxy-block">
+              <label class="settings-check">
+                <input type="checkbox" id="${id}-proxy" ${cfg && cfg.use_proxy ? 'checked' : ''}${dis} />
+                <span>Send through a proxy</span>
+              </label>
+              <p class="settings-hint">
+                For SimpleX and Telegram. Leave it off for ntfy and webhook: those reach their
+                servers directly.
+              </p>
+              <label class="settings-field">
+                <span>HTTP proxy</span>
+                <input type="text" id="${id}-http-proxy" spellcheck="false"
+                  placeholder="192.0.2.10:8080" value="${cfg ? String(cfg.http_proxy || '').replace(/"/g, '&quot;') : ''}"
+                  ${proxyOn ? '' : ' disabled'} />
+              </label>
+              <label class="settings-field">
+                <span>SOCKS proxy</span>
+                <input type="text" id="${id}-socks-proxy" spellcheck="false"
+                  placeholder="192.0.2.10:1080" value="${cfg ? String(cfg.socks_proxy || '').replace(/"/g, '&quot;') : ''}"
+                  ${proxyOn ? '' : ' disabled'} />
+              </label>
+              <p class="settings-hint">
+                Ticking the box makes both endpoints required. SimpleX sends through the SOCKS one
+                (it speaks SOCKS only); Telegram and the HTTP routes use the HTTP one.
+              </p>
+              <p class="settings-hint" style="color: var(--down-color);">
+                Off by default on purpose. An alert routed through the proxy it is watching stays
+                silent during exactly the outage that matters.
+              </p>
+              <div class="settings-route-actions">
+                <button class="settings-btn" id="${id}-proxy-save" type="button"${dis}>Save proxy</button>
+              </div>
+              <p class="settings-note" id="${id}-proxy-note"></p>
+            </div>
           </div>`;
       }
 
@@ -4504,6 +4531,36 @@
           await saveRoute(route, note);
         });
 
+        // The proxy tick is its own control: it enables the two endpoint fields and, when ticked,
+        // requires one of them. Saving the route with a tick and no endpoint would store a proxy
+        // that cannot work.
+        const proxyFields = () => ['http-proxy', 'socks-proxy'].map((s) => document.getElementById(id + '-' + s)).filter(Boolean);
+        const proxyNote = (msg, bad) => {
+          const el = document.getElementById(id + '-proxy-note');
+          if (!el) return;
+          el.textContent = msg || '';
+          el.style.color = bad ? 'var(--down-color)' : '';
+        };
+        bind(id + '-proxy', () => {
+          const on_ = tick('proxy');
+          proxyFields().forEach((e) => { e.disabled = !on_; });
+          proxyNote('');
+        });
+        bind(id + '-proxy-save', async () => {
+          // Ticked means both endpoints are required. A half-filled proxy is a configuration that
+          // cannot work, so it is refused here rather than saved and discovered during an outage.
+          if (tick('proxy')) {
+            const missing = ['http-proxy', 'socks-proxy'].filter((s) => !val(s).trim());
+            if (missing.length) {
+              return proxyNote(
+                'both endpoints are needed: fill in ' + missing.map((s) => s.replace('-', ' ')).join(' and '),
+                true,
+              );
+            }
+          }
+          await saveRoute(route, proxyNote);
+        });
+
         bind(id + '-save', () => saveRoute(route, note));
 
         bind(id + '-test', async () => {
@@ -4558,7 +4615,9 @@
           });
           const d = await r.json().catch(() => ({}));
           if (!r.ok || d.ok === false) { note(d.error || 'could not save that route', true); return; }
-          const msg = clear ? 'route removed' : (tick('enabled') ? 'saved' : 'saved and switched off');
+          const msg = clear
+            ? 'route removed'
+            : (tick('enabled') ? 'saved' : 'saved and switched off');
           // The rebuild below replaces this card, taking the note with it. Carry the message across
           // so the button reports what happened instead of appearing to do nothing.
           pendingNote = { kind: route.kind, text: msg };

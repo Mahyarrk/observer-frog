@@ -302,6 +302,26 @@ pub fn apply(path: &Path, changes: &serde_json::Value) -> Result<Vec<String>, St
     // means the operator cleared that route, which is the only case that deletes the block.
     if let Some(sink) = changes.get("sink") {
         let kind = sink.get("kind").and_then(|v| v.as_str()).unwrap_or("");
+        // A ticked proxy with a missing endpoint is a configuration that cannot work, and it would
+        // only surface as silence during the outage it was meant to survive. Refuse it here as well
+        // as in the page: the API is reachable without the page.
+        if sink.get("use_proxy").and_then(|v| v.as_bool()) == Some(true) {
+            let missing: Vec<&str> = ["http_proxy", "socks_proxy"]
+                .into_iter()
+                .filter(|k| {
+                    sink.get(*k)
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.trim().is_empty())
+                        .unwrap_or(true)
+                })
+                .collect();
+            if !missing.is_empty() {
+                return Err(format!(
+                    "the proxy is ticked, so both endpoints are required: {} is empty",
+                    missing.join(" and ")
+                ));
+            }
+        }
         if !crate::config::SINK_TYPES.contains(&kind) && !sink.is_null() {
             return Err(format!(
                 "unknown sink type {kind:?}; expected one of {}",
@@ -857,6 +877,43 @@ mod tests {
         let service_at = after.find("[service]").unwrap();
         let key_at = after.find("report_port").unwrap();
         assert!(key_at > serve_at && key_at < service_at, "key landed in the wrong section: {after}");
+    }
+}
+
+#[cfg(test)]
+mod proxy_required_tests {
+    use super::*;
+
+    #[test]
+    fn a_ticked_proxy_without_both_endpoints_is_refused() {
+        let dir = std::env::temp_dir().join(format!("of-proxyreq-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("config.toml");
+        std::fs::write(&p, "poll_interval = 30\n[[sink]]\ntype = \"ntfy\"\n\n").unwrap();
+
+        // Neither endpoint.
+        let both = serde_json::json!({"sink": {"kind": "ntfy", "use_proxy": true,
+            "http_proxy": "", "socks_proxy": ""}});
+        let e = apply(&p, &both).unwrap_err();
+        assert!(e.contains("http_proxy") && e.contains("socks_proxy"), "{e}");
+
+        // Only one.
+        let one = serde_json::json!({"sink": {"kind": "ntfy", "use_proxy": true,
+            "http_proxy": "127.0.0.1:8080", "socks_proxy": "  "}});
+        let e = apply(&p, &one).unwrap_err();
+        assert!(e.contains("socks_proxy") && !e.contains("http_proxy is empty"), "{e}");
+
+        // Both present is accepted.
+        let ok = serde_json::json!({"sink": {"kind": "ntfy", "use_proxy": true,
+            "http_proxy": "127.0.0.1:8080", "socks_proxy": "127.0.0.1:1080"}});
+        assert!(apply(&p, &ok).is_ok());
+
+        // Unticked needs neither.
+        let off = serde_json::json!({"sink": {"kind": "ntfy", "use_proxy": false,
+            "http_proxy": "", "socks_proxy": ""}});
+        assert!(apply(&p, &off).is_ok());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
 
