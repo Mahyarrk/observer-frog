@@ -162,6 +162,22 @@ pub fn events_from_changes(changes: &[Change], dashboard_url: &str, db_path: Opt
     events
 }
 
+/// A route for a sink type whose identity is kept outside the config file. It inherits the node's
+/// proxy from whichever sink carries one, because the Proxy tab writes it into every sink.
+fn stand_in(kind: &str, sinks: &[Sink]) -> Sink {
+    let donor = sinks
+        .iter()
+        .find(|s| s.use_proxy && (!s.http_proxy.is_empty() || !s.socks_proxy.is_empty()));
+    Sink {
+        kind: kind.to_string(),
+        enabled: true,
+        use_proxy: donor.is_some(),
+        http_proxy: donor.map(|s| s.http_proxy.clone()).unwrap_or_default(),
+        socks_proxy: donor.map(|s| s.socks_proxy.clone()).unwrap_or_default(),
+        ..Default::default()
+    }
+}
+
 /// The machine as a reader knows it. `watchdog` is an id, not a name: on the phone it reads as a
 /// stray word, so the hostname the node reported is what we print.
 /// The name this machine calls itself: `[node] name` from the config, else the hostname. Set once
@@ -682,6 +698,14 @@ impl Notifier {
         delivered
     }
 
+    /// True when a bot is up, so a contact can actually be messaged.
+    fn simplex_running(&self) -> bool {
+        match &self.simplex {
+            Some(m) => m.lock().map(|g| g.status.running).unwrap_or(false),
+            None => false,
+        }
+    }
+
     fn deliver(&mut self, event: &Event) -> bool {
         let mut sent = false;
         // Clone what we need so the borrow of self.sinks does not outlive the failure push.
@@ -690,23 +714,17 @@ impl Notifier {
         // Telegram is configured in the database (token + approved chats), so it must be delivered
         // even when the config file has no telegram block. That mismatch silently dropped every
         // alert for an approved chat that the GUI had just shown as receiving them.
+        // Telegram and SimpleX keep their identity outside the config file — a token and chats in
+        // the database, a bot profile and contacts on disk. Iterating config sinks alone therefore
+        // meant an approved chat or contact received nothing while the GUI reported it as active.
         if let Some(path) = &self.db_path {
-            let has_block = sinks.iter().any(|s| s.kind == "telegram");
-            if !has_block && crate::telegram::token(path).is_some() {
-                // Borrow the proxy from whichever route carries one: the Proxy tab writes it into
-                // every sink, and a Telegram send with no proxy cannot reach the API where it is
-                // blocked. Same rule the token check follows.
-                let donor = sinks
-                    .iter()
-                    .find(|s| s.use_proxy && (!s.http_proxy.is_empty() || !s.socks_proxy.is_empty()));
-                sinks.push(crate::config::Sink {
-                    kind: "telegram".into(),
-                    enabled: true,
-                    use_proxy: donor.is_some(),
-                    http_proxy: donor.map(|s| s.http_proxy.clone()).unwrap_or_default(),
-                    socks_proxy: donor.map(|s| s.socks_proxy.clone()).unwrap_or_default(),
-                    ..Default::default()
-                });
+            if !sinks.iter().any(|s| s.kind == "telegram")
+                && crate::telegram::token(path).is_some()
+            {
+                sinks.push(stand_in("telegram", &sinks));
+            }
+            if !sinks.iter().any(|s| s.kind == "simplex") && self.simplex_running() {
+                sinks.push(stand_in("simplex", &sinks));
             }
         }
         for sink in &sinks {
@@ -760,11 +778,15 @@ impl Notifier {
             } else if sink.kind == "simplex" {
                 let Some(mgr) = &self.simplex else {
                     self.failures.push("simplex: the route has not started".into());
+                    eprintln!("simplex skipped: no bot running (for {})", event.title);
                     continue;
                 };
                 match mgr.lock() {
                     Ok(mut m) => match m.publish(sink, event) {
-                        Ok(_) => sent = true,
+                        Ok(_) => {
+                            sent = true;
+                            eprintln!("simplex sent: {}", event.title);
+                        }
                         Err(info) => {
                             self.failures.push(format!("simplex: {info}"));
                             eprintln!("simplex publish failed: {info}");

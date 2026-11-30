@@ -101,13 +101,16 @@ pub struct Sink {
 }
 
 impl Config {
-    /// The Telegram route, or a stand-in carrying the node's proxy settings.
+    /// The route for a sink type whose identity lives outside the config file.
     ///
-    /// The operator pastes a token before a Telegram route exists, and the token is validated with a
-    /// real request. That request still needs the proxy, which the Proxy tab writes into every sink.
-    /// So take any sink that has one, rather than making the operator create the route first.
-    pub fn telegram_sink(&self) -> Sink {
-        if let Some(s) = self.sinks.iter().find(|s| s.kind == "telegram") {
+    /// Telegram keeps its token and chats in the database; SimpleX keeps a bot profile directory and
+    /// its contacts. Neither can be expressed as a config block, so "no block" must not be read as
+    /// "not configured" — doing that silently dropped every alert for both.
+    ///
+    /// The stand-in inherits the node's proxy, which the Proxy tab writes into every sink: a send
+    /// with no proxy cannot reach Telegram where it is blocked.
+    pub fn route_for(&self, kind: &str) -> Sink {
+        if let Some(s) = self.sinks.iter().find(|s| s.kind == kind) {
             return s.clone();
         }
         let donor = self
@@ -115,13 +118,70 @@ impl Config {
             .iter()
             .find(|s| s.use_proxy && (!s.http_proxy.is_empty() || !s.socks_proxy.is_empty()));
         Sink {
-            kind: "telegram".into(),
+            kind: kind.to_string(),
             enabled: true,
             use_proxy: donor.map(|s| s.use_proxy).unwrap_or(false),
             http_proxy: donor.map(|s| s.http_proxy.clone()).unwrap_or_default(),
             socks_proxy: donor.map(|s| s.socks_proxy.clone()).unwrap_or_default(),
             ..Default::default()
         }
+    }
+
+    /// The Telegram route, or a stand-in carrying the node's proxy settings.
+    pub fn telegram_sink(&self) -> Sink {
+        self.route_for("telegram")
+    }
+}
+
+#[cfg(test)]
+mod route_for_tests {
+    use super::*;
+
+    /// Parse a real config file: the load path is what has to behave, not a hand-built struct.
+    fn cfg_with(sinks: &str) -> Config {
+        let dir = std::env::temp_dir().join(format!(
+            "of-routefor-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.toml");
+        std::fs::write(
+            &path,
+            format!("[node]\nid = \"n\"\n\n[serve]\nenabled = false\n\n{sinks}"),
+        )
+        .unwrap();
+        let c = load(Some(&path)).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        c
+    }
+
+    /// Telegram and SimpleX keep their identity outside the config file, so a missing block must
+    /// never mean "not configured". Getting this wrong silently dropped every alert for both.
+    #[test]
+    fn a_route_exists_without_a_config_block() {
+        let c = cfg_with("");
+        assert_eq!(c.route_for("telegram").kind, "telegram");
+        assert_eq!(c.route_for("simplex").kind, "simplex");
+        // Enabled, so deliver() does not skip it.
+        assert!(c.route_for("simplex").enabled);
+    }
+
+    #[test]
+    fn a_stand_in_inherits_the_node_proxy() {
+        let c = cfg_with(
+            "[[sink]]\ntype = \"ntfy\"\nuse_proxy = true\n\
+             http_proxy = \"192.0.2.10:8080\"\nsocks_proxy = \"192.0.2.10:1080\"\n",
+        );
+        let sx = c.route_for("simplex");
+        assert!(sx.use_proxy);
+        assert_eq!(sx.socks_proxy, "192.0.2.10:1080");
+    }
+
+    #[test]
+    fn a_real_block_wins_over_the_stand_in() {
+        let c = cfg_with("[[sink]]\ntype = \"simplex\"\nsimplex_name = \"My Bot\"\n");
+        assert_eq!(c.route_for("simplex").simplex_name, "My Bot");
     }
 }
 
