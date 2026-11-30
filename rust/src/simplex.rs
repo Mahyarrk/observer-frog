@@ -376,7 +376,7 @@ impl Bot {
     }
 
     /// The last lines the child printed, for diagnosing a startup failure.
-    fn log_tail(&self) -> Option<String> {
+    pub fn log_tail(&self) -> Option<String> {
         let text = std::fs::read_to_string(&self.log_path).ok()?;
         let lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
         if lines.is_empty() {

@@ -233,6 +233,18 @@ impl Manager {
         let _ = name;
         let mut bot = Bot::resume(dir, port, proxy).ok()?;
         if bot.wait_ready(Duration::from_secs(45)).is_err() {
+            // A profile that cannot even open its API is corrupt, and SimpleX reports why on stdout:
+            // a killed attempt leaves a half-written `protocol_servers` table, and every later start
+            // then dies on a UNIQUE constraint while the process still holds the port. Retrying the
+            // same directory only reproduces it, so discard the profile and let rotation rebuild.
+            let why = bot.log_tail().unwrap_or_default();
+            if why.contains("constraint") || why.contains("UNIQUE") {
+                eprintln!("simplex: discarding a corrupt profile at {}", dir.display());
+                self.bot = Some(bot);
+                self.stop_bot();
+                let _ = std::fs::remove_dir_all(dir);
+                return None;
+            }
             self.bot = Some(bot);
             return None;
         }
