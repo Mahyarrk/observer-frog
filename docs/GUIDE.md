@@ -238,6 +238,12 @@ head already sees every machine's services: a tail notifying too would duplicate
 Three routes, one shape. Each has an enable tick and a proxy opt-in; ntfy and the webhook also take a
 URL and an optional token, Telegram takes a bot token and an approved chat. ntfy adds a topic.
 
+**Binding.** Settings → This Node → Network offers three choices, and they are the whole of the
+`bind` key: `127.0.0.1` for this machine only, `0.0.0.0` for every interface, or one specific
+address — useful when a box has both a LAN and a tunnel address and you want the dashboard on only
+one. The address is validated before it is written: a typo would otherwise take the listener down on
+the next restart with no way back but a shell.
+
 **Send a test message** publishes through the real route code, so a test that succeeds means
 production will. It only appears on a route that is switched on.
 
