@@ -100,6 +100,31 @@ pub struct Sink {
     pub simplex_port: u16,
 }
 
+impl Config {
+    /// The Telegram route, or a stand-in carrying the node's proxy settings.
+    ///
+    /// The operator pastes a token before a Telegram route exists, and the token is validated with a
+    /// real request. That request still needs the proxy, which the Proxy tab writes into every sink.
+    /// So take any sink that has one, rather than making the operator create the route first.
+    pub fn telegram_sink(&self) -> Sink {
+        if let Some(s) = self.sinks.iter().find(|s| s.kind == "telegram") {
+            return s.clone();
+        }
+        let donor = self
+            .sinks
+            .iter()
+            .find(|s| s.use_proxy && (!s.http_proxy.is_empty() || !s.socks_proxy.is_empty()));
+        Sink {
+            kind: "telegram".into(),
+            enabled: true,
+            use_proxy: donor.map(|s| s.use_proxy).unwrap_or(false),
+            http_proxy: donor.map(|s| s.http_proxy.clone()).unwrap_or_default(),
+            socks_proxy: donor.map(|s| s.socks_proxy.clone()).unwrap_or_default(),
+            ..Default::default()
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Config {
     pub path: Option<PathBuf>,
