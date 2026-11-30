@@ -2607,7 +2607,7 @@
       const API_BASE = (window.location.pathname.replace(/\/$/, '') || '');
       // Bump on every shell change. Declared before first use: a `const` referenced above its
       // declaration throws a TDZ error and takes the whole script down (it did).
-      const BUILD = 'of-73';
+      const BUILD = 'of-74';
       // Show the address actually in use, not a baked-in host.
       (function () {
         const el = document.getElementById('brand-url');
@@ -4300,10 +4300,15 @@
             const token = (el && el.value || '').trim();
             if (!token) { note('paste the token first', true); return; }
             save.disabled = true;
+            // The check makes a real request to Telegram through whatever proxy is configured, and a
+            // flaky proxy can leave it hanging. Without a deadline the button stays grey forever and
+            // reads as a dead button, so give it one and say what it is doing meanwhile.
+            note('asking Telegram...');
             try {
               const r = await fetch(endpointFor('/api/telegram/token'), {
                 method: 'POST', headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ token }),
+                signal: AbortSignal.timeout(40000),
               });
               const d = await r.json().catch(() => ({}));
               if (!r.ok || d.ok === false) { note(d.error || 'that token did not work', true); return; }
@@ -4312,7 +4317,13 @@
               if (el) el.value = '';
               note(body_detail(d) || 'token saved');
               await loadTelegram(true);
-            } catch (e) { note('failed: ' + e, true); }
+            } catch (e) {
+              // A timeout here is usually the proxy, not the token: say which, because "failed:
+              // AbortError" tells the operator nothing they can act on.
+              note(e && e.name === 'TimeoutError'
+                ? 'Telegram did not answer in time. The proxy or the network is stalling, not the token.'
+                : 'failed: ' + e, true);
+            }
             finally { save.disabled = false; }
           });
         }
