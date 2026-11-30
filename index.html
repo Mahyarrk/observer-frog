@@ -2207,7 +2207,9 @@
 
       <!-- Signed in with the default password: the dashboard stays shut until this is replaced. -->
       <form id="auth-change-form" hidden>
-        <label class="auth-label" for="auth-new">Choose a password</label>
+        <label class="auth-label" for="auth-current">Current password</label>
+        <input class="auth-input" id="auth-current" type="password" autocomplete="current-password" />
+        <label class="auth-label" for="auth-new">Choose a new password</label>
         <input class="auth-input" id="auth-new" type="password" autocomplete="new-password" />
         <label class="auth-label" for="auth-new2">Repeat it</label>
         <input class="auth-input" id="auth-new2" type="password" autocomplete="new-password" />
@@ -2562,7 +2564,7 @@
       const API_BASE = (window.location.pathname.replace(/\/$/, '') || '');
       // Bump on every shell change. Declared before first use: a `const` referenced above its
       // declaration throws a TDZ error and takes the whole script down (it did).
-      const BUILD = 'of-69';
+      const BUILD = 'of-70';
       // Show the address actually in use, not a baked-in host.
       (function () {
         const el = document.getElementById('brand-url');
@@ -2786,8 +2788,10 @@
           return;
         }
         // A fresh install has a known default, so the screen says it and the API does not.
+        // Never name the password here: it is whatever the build ships, and a literal in the UI
+        // silently goes stale the moment the default changes.
         showGate('login', (d && d.must_change === false && d.first_run)
-          ? 'First run. Sign in with 123456, then choose your own password.'
+          ? 'First run. Sign in with the initial password, then choose your own.'
           : 'Sign in to see this dashboard.');
       }
 
@@ -2830,18 +2834,19 @@
       });
 
       submitOnce('auth-change-form', 'auth-change-btn', async () => {
+        const cur = (document.getElementById('auth-current') || {}).value || '';
         const a = (document.getElementById('auth-new') || {}).value || '';
         const b = (document.getElementById('auth-new2') || {}).value || '';
+        if (!cur) return 'enter your current password';
         if (a !== b) return 'the two passwords do not match';
         try {
-          // The current password is the default, because that is what is signed in.
           const r = await fetch('api/auth/password', {
             method: 'POST', headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ action: 'change', current: '123456', password: a }),
+            body: JSON.stringify({ action: 'change', current: cur, password: a }),
           });
           const d = await r.json().catch(() => ({}));
           if (r.ok && d.ok) {
-            ['auth-new', 'auth-new2'].forEach((id) => {
+            ['auth-current', 'auth-new', 'auth-new2'].forEach((id) => {
               const el = document.getElementById(id);
               if (el) el.value = '';
             });
