@@ -179,8 +179,19 @@ pub fn node_label(db_path: &Path, node_id: &str) -> Option<String> {
     None
 }
 
+// `libc::time_t` is deprecated on musl because it became 64-bit in musl 1.2.0. The alias still
+// resolves to the platform's own type, which is what `localtime_r` declares, so using it is correct
+// — but only if that type can hold the i64 we hand it. Assert it rather than assume: a 32-bit
+// `time_t` would truncate silently and stamp an alert with a wrong hour.
+#[allow(deprecated)]
+const _: () = assert!(
+    std::mem::size_of::<libc::time_t>() == std::mem::size_of::<i64>(),
+    "localtime_r needs a 64-bit time_t; an alert would otherwise print a truncated hour"
+);
+
 /// Hours and minutes in local time, for a human-readable stamp in an alert.
 pub fn local_hm(ts: i64) -> (u32, u32) {
+    #[allow(deprecated)]
     unsafe {
         let t = ts as libc::time_t;
         let mut tm: libc::tm = std::mem::zeroed();
