@@ -1,84 +1,54 @@
-# Example configuration — copy to your config path, or start with no config at all.
+# observer-frog configuration.
 #
-# `statushub` with no config still serves this machine's metrics; services are opt-in.
-# Get a ready-made block for anything in the catalog with:  statushub add <id>
+# Every key below has a working default, so an empty file behaves exactly like this one. It exists
+# so you can see what is available without reading the source.
+#
+# Services are opt-in. With none listed you still get this machine's CPU, memory, disk and uptime.
+# Add them from Settings in the dashboard, which probes an entry before writing it, or with
+# `observer-frog add <catalog-id>`.
 
-poll_interval = 30          # seconds between probe waves
-# db_path = "~/.local/state/observer-frog/status.db"   # default per-platform; override if you like
+poll_interval = 30          # seconds between probe waves, 15-60
+# db_path = "~/.local/state/observer-frog/status.db"   # default per-platform
 
 [node]
-id = "local"                # stable id; keep it if you ever add more nodes
+id = "local"                # stable id; keep it if you ever add more machines
 name = ""                   # blank = this machine's hostname
 
 [serve]
 enabled = true
-bind = "127.0.0.1"          # loopback. Use 0.0.0.0 only behind a proxy or VPN.
+# 127.0.0.1 keeps the dashboard on this machine. 0.0.0.0 makes it reachable from your network, which
+# is what a phone installing the PWA needs -- put it behind TLS or a VPN if you do that.
+bind = "127.0.0.1"
 port = 8770
-# A second plain-HTTP listener, used only for tail reports. Tails are LAN machines that should
-# not manage certificates; the listener on `port` can carry TLS for a phone installing the PWA.
-# Both run at once against the same state, so a report on this port shows up immediately over TLS.
+# A second plain-HTTP listener, used only for reports from other machines. They are LAN boxes that
+# should not have to manage certificates, while this port can carry TLS for your phone.
 # report_port = 8771
 
 # ---------------------------------------------------------------- services
-# Five probe kinds. Delete what you do not need.
-
-[[service]]
-id = "9router"
-name = "9router"
-group = "Model Routing"
-probe = "http"
-target = "http://127.0.0.1:20128/"
-ports = "20128"
-contains = "/dashboard"     # signature: proves it is 9router, not just something on 20128
-
-[[service]]
-id = "syncthing"
-name = "Syncthing"
-group = "Sync"
-probe = "http"
-target = "http://127.0.0.1:8384/rest/noauth/health"
-ports = "8384"
-contains = "OK"
-
-[[service]]
-id = "postgres"
-name = "PostgreSQL"
-group = "Databases"
-probe = "tcp"
-target = "127.0.0.1:5432"
-ports = "5432"
-
-[[service]]
-id = "docker"
-name = "Docker"
-group = "Containers"
-probe = "process"
-target = "dockerd"
-
-# A periodic job: healthy means "ran recently", not "is running right now".
-[[service]]
-id = "nightly-backup"
-name = "Nightly Backup"
-group = "Jobs"
-probe = "file_age"
-target = "~/backups/.last-run"
-max_age_s = 129600          # 36 hours
+#
+# Nothing here on purpose. This file used to ship five probes, three of which named software most
+# machines do not have -- and one watched a backup script belonging to one particular machine. A new
+# install opened on three permanently red cards, which reads as broken software rather than an
+# empty list.
+#
+# What a block looks like, if you prefer the file to the dashboard:
+#
+# [[service]]
+# id = "syncthing"
+# name = "Syncthing"
+# group = "Sync"
+# probe = "http"              # http | tcp | process | file_age | file_json
+# target = "http://127.0.0.1:8384/rest/noauth/health"
+# ports = "8384"
+# contains = "OK"             # the signature: proves it is Syncthing, not just something on 8384
 
 # ---------------------------------------------------------------- notifications
-# Tokens come from the environment, never from this file. Every sink may be listed; each one
-# receives the same events.
+# Tokens come from the environment, never from this file. Every sink listed receives the same
+# events. Configure these in Settings unless you are provisioning a machine from a script.
 
-[[sink]]
-type = "ntfy"
-url = "https://ntfy.sh"     # or your self-hosted instance
-topic = "change-me"
-# token_env = "NTFY_TOKEN"
-# use_proxy = false          # leave false: the alerter must not depend on what it watches
-
-# Any HTTP endpoint that accepts a JSON POST. The body is
-# {title, message, priority, tags, click, source}; a 2xx counts as delivered.
 # [[sink]]
-# type = "webhook"
-# url = "https://example.internal/hooks/frog"
-# token_env = "WEBHOOK_TOKEN"   # sent as Authorization: Bearer <token>
-# use_proxy = false
+# type = "ntfy"
+# url = "https://ntfy.sh"     # or your own instance
+# topic = "change-me"
+# token_env = "NTFY_TOKEN"
+# use_proxy = false           # leave false: an alert must not depend on what it watches

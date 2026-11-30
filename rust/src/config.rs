@@ -128,6 +128,45 @@ impl Config {
 }
 
 #[cfg(test)]
+mod default_config_tests {
+    use super::*;
+
+    /// The defect this guards: `install` told a new user to "start the binary once (it writes
+    /// defaults)", and no code path ever wrote one — so a clean machine could not install at all.
+    #[test]
+    fn a_missing_config_is_written_on_first_use() {
+        let dir = std::env::temp_dir().join(format!("of-defaultcfg-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("nested").join("config.toml");
+
+        assert!(!path.exists());
+        assert!(write_default_if_absent(&path), "should report that it created the file");
+        assert!(path.exists());
+
+        // And what it wrote has to parse, or the first run fails a different way.
+        let parsed = load(Some(&path)).expect("the default config must be valid");
+        assert!(parsed.port > 0);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// An existing file is the operator's, comments and all. Never rewrite it.
+    #[test]
+    fn an_existing_config_is_never_overwritten() {
+        let dir = std::env::temp_dir().join(format!("of-defaultcfg-keep-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.toml");
+        std::fs::write(&path, "# mine\npoll_interval = 45\n").unwrap();
+
+        assert!(!write_default_if_absent(&path), "should not claim to have written it");
+        assert!(std::fs::read_to_string(&path).unwrap().contains("45"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
 mod route_for_tests {
     use super::*;
 
@@ -422,6 +461,28 @@ fn as_sink(raw: &toml::Table, where_: &str) -> Result<Sink, ConfigError> {
         socks_proxy: str_of(raw.get("socks_proxy")),
         http_proxy: str_of(raw.get("http_proxy")),
     })
+}
+
+/// What a config looks like before the operator has written one.
+///
+/// Embedded rather than copied at install time so the binary carries it: `install` told the operator
+/// to "start the binary once (it writes defaults)", which was not true -- no path ever wrote a file,
+/// so a clean machine could not install at all.
+pub const DEFAULT_CONFIG: &str = include_str!("../../config.example.toml");
+
+/// Write `DEFAULT_CONFIG` to `path` if nothing is there. Returns true when it created the file.
+///
+/// Never overwrites: an existing file is the operator's, including its comments.
+pub fn write_default_if_absent(path: &Path) -> bool {
+    if path.exists() {
+        return false;
+    }
+    if let Some(parent) = path.parent() {
+        if fs::create_dir_all(parent).is_err() {
+            return false;
+        }
+    }
+    fs::write(path, DEFAULT_CONFIG).is_ok()
 }
 
 /// Read the config, or return defaults when the file does not exist (zero-config boot).

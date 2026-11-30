@@ -2348,6 +2348,40 @@
           </label>
           <p class="settings-note" id="set-autostart-note"></p>
         </div>
+        <div class="settings-card">
+          <h2 class="settings-title">Network</h2>
+          <p class="settings-hint">
+            What this node listens on for its dashboard. Loopback keeps it on this machine; the
+            wildcard makes it reachable from your network, which is what a phone needs.
+          </p>
+          <label class="settings-check">
+            <input type="radio" name="set-bind" id="set-bind-loopback" value="127.0.0.1" />
+            <span>This machine only <code>127.0.0.1</code></span>
+          </label>
+          <label class="settings-check">
+            <input type="radio" name="set-bind" id="set-bind-all" value="0.0.0.0" />
+            <span>Every interface <code>0.0.0.0</code> — reachable from your network</span>
+          </label>
+          <label class="settings-check">
+            <input type="radio" name="set-bind" id="set-bind-custom" value="custom" />
+            <span>One address I choose</span>
+          </label>
+          <label class="settings-field">
+            <span>Address</span>
+            <input type="text" id="set-bind-address" spellcheck="false"
+                   placeholder="192.0.2.10" disabled />
+          </label>
+          <p class="settings-hint">
+            A specific address binds only that one — useful when a machine has both a LAN and a
+            tunnel address and you want the dashboard on just one of them.
+          </p>
+          <button class="settings-btn" id="set-save-bind" type="button">Save network</button>
+          <p class="settings-note" id="set-bind-note"></p>
+          <p class="settings-hint" style="color: var(--down-color);">
+            Changing this restarts the listener. If you move it off loopback, reach it again on the
+            new address — the page you are reading will stop answering.
+          </p>
+        </div>
         </div>
 
         <div class="settings-panel" data-panel="services" hidden>
@@ -2618,7 +2652,7 @@
       const API_BASE = (window.location.pathname.replace(/\/$/, '') || '');
       // Bump on every shell change. Declared before first use: a `const` referenced above its
       // declaration throws a TDZ error and takes the whole script down (it did).
-      const BUILD = 'of-81';
+      const BUILD = 'of-82';
       // Show the address actually in use, not a baked-in host.
       (function () {
         const el = document.getElementById('brand-url');
@@ -3793,6 +3827,21 @@
           auto.checked = !!d.autostart;
           auto.disabled = !d.autostart_supported;
         }
+        // The three-way choice is a view over one string: loopback, wildcard, or a specific address.
+        const bindAddr = document.getElementById('set-bind-address');
+        const rLoop = document.getElementById('set-bind-loopback');
+        const rAll = document.getElementById('set-bind-all');
+        const rCust = document.getElementById('set-bind-custom');
+        if (bindAddr && rLoop && rAll && rCust && document.activeElement !== bindAddr) {
+          const cur = String(d.bind || '127.0.0.1');
+          const isLoop = /^(127\.|localhost$|::1$)/.test(cur);
+          const isAll = cur === '0.0.0.0' || cur === '::';
+          rLoop.checked = isLoop;
+          rAll.checked = isAll;
+          rCust.checked = !isLoop && !isAll;
+          if (!isLoop && !isAll) bindAddr.value = cur;
+          bindAddr.disabled = !rCust.checked;
+        }
         // Only warn when there is something to warn about. A LAN bind stopped being the risk in
         // 0.5.0, when operator sign-in landed; what remains is a LAN bind *without* a certificate,
         // because then the password crosses the network in the clear. With TLS on, say nothing:
@@ -4683,6 +4732,30 @@
           listen: document.getElementById('set-serve').checked,
           report_to: document.getElementById('set-report-to').value.trim(),
         }, 'role saved', 'set-role-note'));
+        // Only the custom choice needs an address, so the field follows the radio rather than
+        // sitting enabled and inviting a value that would be ignored.
+        const bindRadios = ['set-bind-loopback', 'set-bind-all', 'set-bind-custom'];
+        const bindField = document.getElementById('set-bind-address');
+        bindRadios.forEach((id) => {
+          const el = document.getElementById(id);
+          if (el && bindField) {
+            el.addEventListener('change', () => {
+              bindField.disabled = !document.getElementById('set-bind-custom').checked;
+              if (!bindField.disabled && !bindField.value) bindField.focus();
+            });
+          }
+        });
+        on('set-save-bind', () => {
+          const custom = document.getElementById('set-bind-custom');
+          let value = '127.0.0.1';
+          if (document.getElementById('set-bind-all').checked) value = '0.0.0.0';
+          else if (custom && custom.checked) value = (bindField.value || '').trim();
+          if (!value) {
+            settingsNote('enter the address to listen on', 'set-bind-note');
+            return;
+          }
+          saveSettings({ bind: value }, 'network saved', 'set-bind-note');
+        });
         on('set-save-interval', () => {
           const v = parseInt(document.getElementById('set-interval').value, 10) || 30;
           saveSettings({ poll_interval: v }, 'interval saved', 'set-interval-note');

@@ -410,6 +410,17 @@ pub fn apply(path: &Path, changes: &serde_json::Value) -> Result<Vec<String>, St
         }
     }
     if let Some(v) = changes.get("bind").and_then(|x| x.as_str()) {
+        let v = v.trim();
+        // A bind address that is not an address takes the dashboard down on the next restart, and
+        // the only way back is a shell on the machine. Refuse anything that cannot parse.
+        let valid = matches!(v, "0.0.0.0" | "::")
+            || v.parse::<std::net::IpAddr>().is_ok()
+            || v.eq_ignore_ascii_case("localhost");
+        if !valid {
+            return Err(format!(
+                "{v:?} is not an address to listen on; use 127.0.0.1, 0.0.0.0, or this machine's IP"
+            ));
+        }
         let before = text.clone();
         text = set_in_section(&text, "serve", "bind", &format!("{v:?}")).0;
         if before != text {
