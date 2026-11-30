@@ -642,9 +642,18 @@ impl Notifier {
         if let Some(path) = &self.db_path {
             let has_block = sinks.iter().any(|s| s.kind == "telegram");
             if !has_block && crate::telegram::token(path).is_some() {
+                // Borrow the proxy from whichever route carries one: the Proxy tab writes it into
+                // every sink, and a Telegram send with no proxy cannot reach the API where it is
+                // blocked. Same rule the token check follows.
+                let donor = sinks
+                    .iter()
+                    .find(|s| s.use_proxy && (!s.http_proxy.is_empty() || !s.socks_proxy.is_empty()));
                 sinks.push(crate::config::Sink {
                     kind: "telegram".into(),
                     enabled: true,
+                    use_proxy: donor.is_some(),
+                    http_proxy: donor.map(|s| s.http_proxy.clone()).unwrap_or_default(),
+                    socks_proxy: donor.map(|s| s.socks_proxy.clone()).unwrap_or_default(),
                     ..Default::default()
                 });
             }
