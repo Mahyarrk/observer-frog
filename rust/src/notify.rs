@@ -526,6 +526,9 @@ pub struct Notifier {
     /// this process keeps running: a token pasted a minute ago must work on the next alert, and a
     /// chat approved a minute ago must receive it.
     pub db_path: Option<std::path::PathBuf>,
+    /// The SimpleX route, when one is configured. Shared because a bot is a process and a socket,
+    /// not a value: the GUI starts it once and every delivery reuses it.
+    pub simplex: Option<std::sync::Arc<std::sync::Mutex<crate::simplex_route::Manager>>>,
 }
 
 impl Notifier {
@@ -538,7 +541,17 @@ impl Notifier {
             limiter: RateLimiter::default(),
             failures: Vec::new(),
             db_path: None,
+            simplex: None,
         }
+    }
+
+    /// Attach the SimpleX route, so a `simplex` sink has somewhere to send.
+    pub fn with_simplex(
+        mut self,
+        mgr: std::sync::Arc<std::sync::Mutex<crate::simplex_route::Manager>>,
+    ) -> Self {
+        self.simplex = Some(mgr);
+        self
     }
 
     /// Point this notifier at the database that holds the Telegram credential.
@@ -628,6 +641,23 @@ impl Notifier {
                             self.failures.push(format!("telegram {chat}: {info}"));
                             eprintln!("telegram publish to {chat} failed: {info}");
                         }
+                    }
+                }
+            } else if sink.kind == "simplex" {
+                let Some(mgr) = &self.simplex else {
+                    self.failures.push("simplex: the route has not started".into());
+                    continue;
+                };
+                match mgr.lock() {
+                    Ok(mut m) => match m.publish(sink, event) {
+                        Ok(_) => sent = true,
+                        Err(info) => {
+                            self.failures.push(format!("simplex: {info}"));
+                            eprintln!("simplex publish failed: {info}");
+                        }
+                    },
+                    Err(_) => {
+                        self.failures.push("simplex: the route is in a bad state".into());
                     }
                 }
             } else if sink.kind == "webhook" {

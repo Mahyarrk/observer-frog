@@ -4089,6 +4089,155 @@
         return rows;
       }
 
+
+      function simplexCard() {
+        return `
+          <div class="settings-subcard" id="route-simplex">
+            <div class="settings-route-head">
+              <span class="settings-head-name">SimpleX</span>
+            </div>
+            <div class="settings-route-body" id="sx-body">
+              <p class="settings-hint">
+                SimpleX needs its own bot: your personal SimpleX client would send as you, share its
+                history with your private chats, and only one program can hold a chat database. This
+                page runs a separate bot, and you approve its connections here — nothing is accepted
+                automatically.
+              </p>
+              <p class="settings-hint" id="sx-proxy-note" hidden></p>
+              <div id="sx-state"></div>
+              <label class="settings-field">
+                <span>Bot display name</span>
+                <input type="text" id="sx-name" spellcheck="false" placeholder="Observer Frog" />
+              </label>
+              <div class="settings-route-actions">
+                <button class="settings-btn" id="sx-create" type="button">Create bot</button>
+                <button class="settings-btn" id="sx-refresh" type="button">Check for requests</button>
+              </div>
+              <p class="settings-note" id="sx-note"></p>
+              <div id="sx-contacts"></div>
+            </div>
+          </div>`;
+      }
+
+      function simplexStateHtml(d) {
+        if (!d.installed) {
+          return '<p class="settings-hint" style="color: var(--down-color);">simplex-chat is not installed on this machine. Install it from the SimpleX releases page, then reload this page.</p>';
+        }
+        const bits = ['<p class="settings-hint">simplex-chat ' + escapeHtml(d.version || '') + (d.running ? ' · bot running' : ' · bot not started') + '</p>'];
+        if (d.address) {
+          bits.push('<label class="settings-field"><span>Bot address — add this once from your phone</span>'
+            + '<input type="text" readonly spellcheck="false" value="' + escapeHtml(d.address) + '" /></label>');
+        }
+        return bits.join('');
+      }
+
+      function simplexContactsHtml(d) {
+        const list = Array.isArray(d.contacts) ? d.contacts : [];
+        if (!list.length) {
+          return d.address
+            ? '<p class="settings-hint">No contacts yet. Add the address above from your SimpleX app; the request will appear here to approve.</p>'
+            : '';
+        }
+        return list.map((c) => `
+          <div class="settings-head">
+            <div class="settings-head-meta">
+              <span class="settings-head-name">${escapeHtml(c.name)}</span>
+              <span class="settings-head-url">${c.ready ? 'connected · receives alerts' : 'waiting for your decision'}</span>
+            </div>
+            ${c.ready ? '' : `<button class="settings-btn" type="button" data-sx-accept="${c.id}">Approve</button>`}
+          </div>`).join('');
+      }
+
+      async function loadSimplex() {
+        const stateBox = document.getElementById('sx-state');
+        const contactsBox = document.getElementById('sx-contacts');
+        const note = document.getElementById('sx-note');
+        if (!stateBox) return;
+        let d = {};
+        try {
+          d = await (await fetch(endpointFor('/api/simplex'), { cache: 'no-store' })).json();
+        } catch (e) {
+          stateBox.innerHTML = '<p class="settings-hint" style="color: var(--down-color);">Could not read the SimpleX state.</p>';
+          return;
+        }
+        stateBox.innerHTML = simplexStateHtml(d);
+        if (contactsBox) contactsBox.innerHTML = simplexContactsHtml(d);
+        // Explain the proxy bridge where it matters, not in a manual.
+        const proxyNote = document.getElementById('sx-proxy-note');
+        if (proxyNote) {
+          proxyNote.hidden = !d.shim;
+          proxyNote.textContent = d.shim
+            ? 'SimpleX is going out through the proxy you set above, via a local bridge on '
+              + d.shim + '. SimpleX cannot talk to a proxy that asks for no password, so the bridge '
+              + 'answers that handshake and forwards to yours. It listens on this machine only.'
+            : '';
+        }
+        if (note && d.error) note.textContent = d.error;
+      }
+
+      function wireSimplex() {
+        const note = (m, bad) => {
+          const el = document.getElementById('sx-note');
+          if (!el) return;
+          el.textContent = m || '';
+          el.style.color = bad ? 'var(--down-color)' : '';
+        };
+        const create = document.getElementById('sx-create');
+        if (create) {
+          create.addEventListener('click', async () => {
+            create.disabled = true;
+            note('Creating the bot and publishing its address — this can take a minute…');
+            try {
+              const r = await fetch(endpointFor('/api/simplex/create'), {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({}),
+              });
+              const d = await r.json();
+              note(d.ok ? 'Bot created. Add the address above from your phone.' : (d.error || 'Could not create the bot.'), !d.ok);
+              await loadSimplex();
+            } catch (e) {
+              note('Could not reach the service.', true);
+            } finally {
+              create.disabled = false;
+            }
+          });
+        }
+        const refresh = document.getElementById('sx-refresh');
+        if (refresh) {
+          refresh.addEventListener('click', async () => {
+            refresh.disabled = true;
+            try {
+              const r = await fetch(endpointFor('/api/simplex/contacts'), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+              const d = await r.json();
+              note(d.ok ? 'Checked.' : (d.error || 'Could not check.'), !d.ok);
+              await loadSimplex();
+            } catch (e) {
+              note('Could not reach the service.', true);
+            } finally {
+              refresh.disabled = false;
+            }
+          });
+        }
+        document.querySelectorAll('[data-sx-accept]').forEach((b) => {
+          b.addEventListener('click', async () => {
+            b.disabled = true;
+            try {
+              const r = await fetch(endpointFor('/api/simplex/accept'), {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ request_id: Number(b.getAttribute('data-sx-accept')) }),
+              });
+              const d = await r.json();
+              note(d.ok ? 'Approved.' : (d.error || 'Could not approve.'), !d.ok);
+              await loadSimplex();
+            } catch (e) {
+              note('Could not reach the service.', true);
+            }
+          });
+        });
+      }
+
       function wireTelegram() {
         const note = (m, bad) => {
           const el = document.getElementById('tg-note');
@@ -4304,12 +4453,17 @@
         }
         host.dataset.stamp = stamp;
         host.innerHTML = ROUTES.map((r) => routeCard(r, sinks.find((s) => s.kind === r.kind))).join('')
-          + telegramCard();
+          + telegramCard()
+          + simplexCard();
         notifyBuilt = true;
         for (const route of ROUTES) wireRoute(route);
         // The telegram card fetches its own state: the token is not in the settings payload, and
         // the chat list changes while the page is open (someone messages the bot).
         loadTelegram(true);
+        // SimpleX likewise owns its own state: a bot process and its contacts live outside the
+        // settings file.
+        loadSimplex();
+        wireSimplex();
         if (pendingNote) {
           const el = document.getElementById('route-' + pendingNote.kind + '-note');
           if (el) el.textContent = pendingNote.text;

@@ -9,7 +9,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 pub const PROBES: &[&str] = &["http", "tcp", "process", "file_age", "file_json"];
-pub const SINK_TYPES: &[&str] = &["ntfy", "webhook", "telegram"];
+pub const SINK_TYPES: &[&str] = &["ntfy", "webhook", "telegram", "simplex"];
 
 /// The poll interval is bounded because the dead man's switch uses a fixed 300 s threshold. A 10
 /// minute interval would mean the switch fires during normal operation, and a 5 second one would
@@ -92,6 +92,12 @@ pub struct Sink {
     pub socks_proxy: String,
     /// `x.x.x.x:yyyy`, for the HTTP sinks (ntfy, webhook, telegram).
     pub http_proxy: String,
+    /// The bot's display name, as it appears in the operator's SimpleX contacts.
+    pub simplex_name: String,
+    /// The address the bot publishes, so the operator can add it and the GUI can show it again.
+    pub simplex_address: String,
+    /// Local port for the bot's API. 0 asks the OS for a free one.
+    pub simplex_port: u16,
 }
 
 #[derive(Debug, Clone)]
@@ -337,6 +343,15 @@ fn as_sink(raw: &toml::Table, where_: &str) -> Result<Sink, ConfigError> {
         use_proxy: bool_of(raw.get("use_proxy"), false),
         socks_proxy: str_of(raw.get("socks_proxy")),
         http_proxy: str_of(raw.get("http_proxy")),
+        simplex_name: {
+            let n = str_of(raw.get("simplex_name"));
+            if n.is_empty() { "Observer Frog".to_string() } else { n }
+        },
+        simplex_address: str_of(raw.get("simplex_address")),
+        simplex_port: match raw.get("simplex_port").and_then(|v| v.as_integer()) {
+            Some(p) if (0..=65535).contains(&p) => p as u16,
+            _ => crate::simplex::DEFAULT_PORT,
+        },
     })
 }
 
