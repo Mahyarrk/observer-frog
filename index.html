@@ -2619,7 +2619,7 @@
       const API_BASE = (window.location.pathname.replace(/\/$/, '') || '');
       // Bump on every shell change. Declared before first use: a `const` referenced above its
       // declaration throws a TDZ error and takes the whole script down (it did).
-      const BUILD = 'of-78';
+      const BUILD = 'of-79';
       // Show the address actually in use, not a baked-in host.
       (function () {
         const el = document.getElementById('brand-url');
@@ -4197,7 +4197,11 @@
         const bits = ['<p class="settings-hint">simplex-chat ' + escapeHtml(d.version || '') + (d.running ? ' · bot running' : ' · bot not started') + '</p>'];
         if (d.address) {
           bits.push('<label class="settings-field"><span>Bot address — add this once from your phone</span>'
-            + '<input type="text" readonly spellcheck="false" value="' + escapeHtml(d.address) + '" /></label>');
+            + '<input type="text" id="sx-address" readonly spellcheck="false" value="' + escapeHtml(d.address) + '" /></label>'
+            // Tapping the field selects and copies it: the card is rebuilt on every poll, so a
+            // long-press selection would be wiped before it could be copied.
+            + '<div class="settings-route-actions"><button class="settings-btn" id="sx-copy" type="button">Copy address</button></div>'
+            + '<p class="settings-note" id="sx-copy-note"></p>');
         }
         return bits.join('');
       }
@@ -4231,8 +4235,47 @@
           stateBox.innerHTML = '<p class="settings-hint" style="color: var(--down-color);">Could not read the SimpleX state.</p>';
           return;
         }
-        stateBox.innerHTML = simplexStateHtml(d);
-        if (contactsBox) contactsBox.innerHTML = simplexContactsHtml(d);
+        // Redrawing identical markup every poll is what wiped the operator's text selection mid-copy.
+        // Compare first, and only rebuild what changed.
+        const stateHtml = simplexStateHtml(d);
+        if (stateBox.dataset.html !== stateHtml) {
+          stateBox.dataset.html = stateHtml;
+          stateBox.innerHTML = stateHtml;
+        }
+        if (contactsBox) {
+          const contactsHtml = simplexContactsHtml(d);
+          if (contactsBox.dataset.html !== contactsHtml) {
+            contactsBox.dataset.html = contactsHtml;
+            contactsBox.innerHTML = contactsHtml;
+          }
+        }
+        // Delegated: the button is inside markup that gets rebuilt, so a direct listener would be
+        // lost the first time the card redraws.
+        if (!stateBox.dataset.copyWired) {
+          stateBox.dataset.copyWired = '1';
+          stateBox.addEventListener('click', async (ev) => {
+            const btn = ev.target.closest('#sx-copy');
+            const field = document.getElementById('sx-address');
+            if (!btn && !(ev.target === field)) return;
+            const text = field ? field.value : '';
+            if (!text) return;
+            const say = (m) => {
+              const n = document.getElementById('sx-copy-note');
+              if (n) n.textContent = m;
+            };
+            try {
+              // The clipboard API needs a secure context and a user gesture; both hold here, since
+              // the dashboard is served over TLS.
+              await navigator.clipboard.writeText(text);
+              say('Address copied.');
+            } catch (_) {
+              // Older or non-secure contexts: select it so the native copy affordance works.
+              if (field) { field.focus(); field.select(); }
+              say('Press and hold to copy.');
+            }
+          });
+        }
+
         // One button, two jobs: it deletes when a bot exists and creates when none does.
         const btn = document.getElementById('sx-create');
         if (btn) {
@@ -4461,8 +4504,13 @@
             ? ('Connected to @' + d.bot + '. Message it from Telegram and the chat will appear below.')
             : '';
         }
-        box.innerHTML = telegramChatsHtml(d);
-        wireTelegram();
+        // Same rule as the SimpleX card: an unchanged rebuild would wipe a selection mid-copy.
+        const chatsHtml = telegramChatsHtml(d);
+        if (box.dataset.html !== chatsHtml) {
+          box.dataset.html = chatsHtml;
+          box.innerHTML = chatsHtml;
+          wireTelegram();
+        }
       }
 
       let notifyBuilt = false;
