@@ -233,28 +233,6 @@ fn rebuild_sink(old: &[String], kind: &str, fields: &serde_json::Value) -> Vec<S
         .or_else(|| get("use_proxy"))
         .unwrap_or_else(|| "false".to_string());
     out.push(format!("use_proxy = {proxy}"));
-    // Only SimpleX carries a bot identity; the other sinks address a server, not a process.
-    if kind == "simplex" {
-        let name = str_of("simplex_name")
-            .or_else(|| get("simplex_name"))
-            .unwrap_or_else(|| "\"Observer Frog\"".into());
-        if name != "\"\"" {
-            out.push(format!("simplex_name = {name}"));
-        }
-        let addr = str_of("simplex_address")
-            .or_else(|| get("simplex_address"))
-            .unwrap_or_else(|| "\"\"".into());
-        if addr != "\"\"" {
-            out.push(format!("simplex_address = {addr}"));
-        }
-        let port = fields
-            .get("simplex_port")
-            .and_then(|v| v.as_i64())
-            .map(|p| p.to_string())
-            .or_else(|| get("simplex_port"))
-            .unwrap_or_else(|| "5225".into());
-        out.push(format!("simplex_port = {port}"));
-    }
     // Written only when set, so a node that never uses a proxy keeps a clean config file.
     for key in ["http_proxy", "socks_proxy"] {
         let v = str_of(key).or_else(|| get(key)).unwrap_or_else(|| "\"\"".into());
@@ -361,7 +339,7 @@ pub fn apply(path: &Path, changes: &serde_json::Value) -> Result<Vec<String>, St
     // The Proxy tab sets one proxy for the whole node, so it is one setting rather than a field on
     // every route: `{"proxy": {"use_proxy": true, "http_proxy": "...", "socks_proxy": "..."}}`.
     // Both endpoints are required when ticked, because each sink uses a different one — ntfy,
-    // webhook and Telegram speak HTTP, SimpleX speaks SOCKS5 only.
+    // webhook and Telegram speak HTTP.
     if let Some(proxy) = changes.get("proxy") {
         let on = proxy.get("use_proxy").and_then(|v| v.as_bool()).unwrap_or(false);
         let field = |k: &str| {
@@ -967,23 +945,21 @@ mod proxy_tab_tests {
         let (dir, p) = scratch(
             "fanout",
             "poll_interval = 30\n\n[[sink]]\ntype = \"ntfy\"\ntopic = \"x\"\n\n\
-             [[sink]]\ntype = \"telegram\"\nchat_id = \"1\"\n\n\
-             [[sink]]\ntype = \"simplex\"\nsimplex_port = 5225\n",
+             [[sink]]\ntype = \"telegram\"\nchat_id = \"1\"\n",
         );
         let set = serde_json::json!({"proxy": {"use_proxy": true,
             "http_proxy": "192.0.2.10:8080", "socks_proxy": "192.0.2.10:1080"}});
         apply(&p, &set).unwrap();
 
         let text = std::fs::read_to_string(&p).unwrap();
-        // Three routes, each carrying both endpoints and the switch.
-        assert_eq!(text.matches("use_proxy = true").count(), 3, "{text}");
-        assert_eq!(text.matches("http_proxy = \"192.0.2.10:8080\"").count(), 3, "{text}");
-        assert_eq!(text.matches("socks_proxy = \"192.0.2.10:1080\"").count(), 3, "{text}");
+        // Both routes carry both endpoints and the switch.
+        assert_eq!(text.matches("use_proxy = true").count(), 2, "{text}");
+        assert_eq!(text.matches("http_proxy = \"192.0.2.10:8080\"").count(), 2, "{text}");
+        assert_eq!(text.matches("socks_proxy = \"192.0.2.10:1080\"").count(), 2, "{text}");
         // Nothing else was disturbed.
         assert!(text.contains("poll_interval = 30"));
         assert!(text.contains("topic = \"x\""));
         assert!(text.contains("chat_id = \"1\""));
-        assert!(text.contains("simplex_port = 5225"));
 
         // Turning it off clears the switch everywhere but keeps the endpoints, so switching back on
         // needs no retyping.
@@ -991,9 +967,9 @@ mod proxy_tab_tests {
             "http_proxy": "192.0.2.10:8080", "socks_proxy": "192.0.2.10:1080"}});
         apply(&p, &off).unwrap();
         let text = std::fs::read_to_string(&p).unwrap();
-        assert_eq!(text.matches("use_proxy = false").count(), 3, "{text}");
+        assert_eq!(text.matches("use_proxy = false").count(), 2, "{text}");
         assert_eq!(text.matches("use_proxy = true").count(), 0, "{text}");
-        assert_eq!(text.matches("socks_proxy").count(), 3, "{text}");
+        assert_eq!(text.matches("socks_proxy").count(), 2, "{text}");
 
         let _ = std::fs::remove_dir_all(&dir);
     }

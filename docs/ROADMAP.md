@@ -93,7 +93,7 @@ without being asked.
 
 ### Not in scope, and still not
 
-Web push (VAPID, subscriptions, a service worker handler). Telegram and SimpleX. Per-service or
+Web push (VAPID, subscriptions, a service worker handler). Telegram. Per-service or
 per-severity routing. Digest and quiet hours. A watchdog for a single-machine install.
 
 The plan, kept for the reasoning rather than as a task list: [PLAN-0.6.0.md](PLAN-0.6.0.md).
@@ -145,7 +145,7 @@ The detailed plan now lives in [PLAN-0.6.2-0.6.5.md](PLAN-0.6.2-0.6.5.md). The v
 | Version | Theme | State |
 |---|---|---|
 | 0.6.2 | Telegram, through a BotFather bot | **shipped** |
-| 0.6.3 | SimpleX | **shipped — supervised bot, relay rotation, in-process proxy bridge. See [DESIGN-0.6.3-SIMPLEX.md](DESIGN-0.6.3-SIMPLEX.md) and [SIMPLEX-FINDINGS.md](SIMPLEX-FINDINGS.md)** |
+| 0.6.3 | SimpleX | **withdrawn — built, then removed.** The route worked end to end for sending but the bot's contact-approval flow never surfaced a request reliably, and the maintenance cost of supervising a third-party chat client outweighed the benefit. Code and docs deleted; the address published by any earlier bot is dead. |
 | 0.6.4 | Thirty days of uptime, drawn from `hourly_rollup` | **shipped** |
 | 0.6.5 | *(not used)* | — |
 | 0.7.0 | PWA install and web push on **iOS and Android** | not started |
@@ -228,7 +228,7 @@ These are not cosmetic differences and they change what "done" means:
 3. **Whether push replaces ntfy or sits beside it.** Push cannot serve a head that is down — a push
    needs the head to send it. So push is **not** a head-death channel, and ntfy/Telegram stay.
 
-Telegram, SimpleX and the graphs shipped in 0.6.2 through 0.6.4; see the plan linked above. Ubuntu's
+Telegram and the graphs shipped in 0.6.2 through 0.6.4; see the plan linked above. Ubuntu's
 reboot test, the last open item from 0.6.1, is proven: the observer started 29 seconds after boot
 with no login sessions.
 

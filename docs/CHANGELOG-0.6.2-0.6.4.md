@@ -42,6 +42,13 @@ the behaviour. Any future route that puts a secret in a URL must do the same.
 pressing the refresh button sat in the digest until a scheduled wave happened to deliver it. This is
 why the first end-to-end test showed a recovery message but no outage message.
 
+## 0.6.3 — SimpleX: built, then withdrawn
+
+> **Withdrawn.** SimpleX has been removed from the codebase entirely: the four modules, the five HTTP
+> routes, the settings card and its documentation are gone. Sending worked, but the contact-approval
+> flow did not surface a request reliably enough to trust, and supervising a third-party chat client
+> was more moving parts than the route was worth. The section below is kept as history.
+
 ## 0.6.3 — SimpleX: blocked, and why
 
 SimpleX has no HTTP endpoint. It is a WebSocket protocol against a running `simplex-chat` client,

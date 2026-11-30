@@ -76,7 +76,7 @@ PY
 
 ## Kill the child before deleting its directory
 
-A test that spawns `simplex-chat` (or starts the service) leaves a process holding its port if the
+A test that spawns a child process (or starts the service) leaves something holding its port if the
 test exits early. The next run then fails for a reason that has nothing to do with the code under
 test — this cost an hour during 0.6.3. Always `pkill` the exact child and confirm the port is free
 before removing the temp directory.
