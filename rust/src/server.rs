@@ -1106,7 +1106,7 @@ fn route(
             // Read-only: what the GUI needs to render the card without starting anything.
             let cfg = crate::config::load(Some(&crate::settings::target(&app.cfg)))
                 .unwrap_or_else(|_| app.cfg.clone());
-            let sink = cfg.sinks.iter().find(|s| s.kind == "simplex").cloned();
+            let sink = cfg.route_for("simplex");
             let binary = crate::simplex::binary_present();
             let (running, address, contacts, shim) = match app.notifier.lock().unwrap().as_ref() {
                 Some(n) => match &n.simplex {
@@ -1131,12 +1131,13 @@ fn route(
                     "installed": binary,
                     "version": binary,
                     "running": running,
-                    "address": sink.as_ref().map(|s| s.simplex_address.clone()).unwrap_or(address),
+                    "address": if sink.simplex_address.is_empty() { address } else { sink.simplex_address.clone() },
                     "contacts": contacts.iter().map(|(id, name, ready)| json!({
                         "id": id, "name": name, "ready": ready,
                     })).collect::<Vec<_>>(),
                     "shim": shim,
-                    "configured": sink.is_some(),
+                    // A route is always available now; what matters is whether a bot is up.
+                    "configured": true,
                 })),
                 false,
             )
@@ -1146,11 +1147,9 @@ fn route(
         ("POST", _) if normalized == "/api/simplex/create" => {
             let cfg = crate::config::load(Some(&crate::settings::target(&app.cfg)))
                 .unwrap_or_else(|_| app.cfg.clone());
-            let Some(sink) = cfg.sinks.iter().find(|s| s.kind == "simplex").cloned() else {
-                return (404, json_ct, json_bytes(&json!({
-                    "ok": false, "error": "no SimpleX route is configured",
-                })), false);
-            };
+            // No config block is not "not configured": a bot profile on disk is the real state, and
+            // the operator must be able to create one from a clean config.
+            let sink = cfg.route_for("simplex");
             let result = match app.notifier.lock().unwrap().as_ref() {
                 Some(n) => match &n.simplex {
                     Some(m) => match m.lock() {
@@ -1195,9 +1194,8 @@ fn route(
         ("POST", _) if normalized == "/api/simplex/contacts" => {
             let cfg = crate::config::load(Some(&crate::settings::target(&app.cfg)))
                 .unwrap_or_else(|_| app.cfg.clone());
-            let Some(sink) = cfg.sinks.iter().find(|s| s.kind == "simplex").cloned() else {
-                return (404, json_ct, json_bytes(&json!({ "ok": false, "error": "no SimpleX route" })), false);
-            };
+            // A bot profile on disk is the real state, so a missing config block cannot be a 404.
+            let sink = cfg.route_for("simplex");
             let result = match app.notifier.lock().unwrap().as_ref().and_then(|n| n.simplex.clone()) {
                 Some(m) => match m.lock() {
                     Ok(mut g) => g.refresh_contacts(&sink).map(|_| g.status.contacts.clone()),
@@ -1227,9 +1225,8 @@ fn route(
             };
             let cfg = crate::config::load(Some(&crate::settings::target(&app.cfg)))
                 .unwrap_or_else(|_| app.cfg.clone());
-            let Some(sink) = cfg.sinks.iter().find(|s| s.kind == "simplex").cloned() else {
-                return (404, json_ct, json_bytes(&json!({ "ok": false, "error": "no SimpleX route" })), false);
-            };
+            // A bot profile on disk is the real state, so a missing config block cannot be a 404.
+            let sink = cfg.route_for("simplex");
             let result = match app.notifier.lock().unwrap().as_ref().and_then(|n| n.simplex.clone()) {
                 Some(m) => match m.lock() {
                     Ok(mut g) => g.accept(&sink, request_id),
