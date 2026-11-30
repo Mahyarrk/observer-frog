@@ -233,6 +233,28 @@ fn rebuild_sink(old: &[String], kind: &str, fields: &serde_json::Value) -> Vec<S
         .or_else(|| get("use_proxy"))
         .unwrap_or_else(|| "false".to_string());
     out.push(format!("use_proxy = {proxy}"));
+    // Only SimpleX carries a bot identity; the other sinks address a server, not a process.
+    if kind == "simplex" {
+        let name = str_of("simplex_name")
+            .or_else(|| get("simplex_name"))
+            .unwrap_or_else(|| "\"Observer Frog\"".into());
+        if name != "\"\"" {
+            out.push(format!("simplex_name = {name}"));
+        }
+        let addr = str_of("simplex_address")
+            .or_else(|| get("simplex_address"))
+            .unwrap_or_else(|| "\"\"".into());
+        if addr != "\"\"" {
+            out.push(format!("simplex_address = {addr}"));
+        }
+        let port = fields
+            .get("simplex_port")
+            .and_then(|v| v.as_i64())
+            .map(|p| p.to_string())
+            .or_else(|| get("simplex_port"))
+            .unwrap_or_else(|| "5225".into());
+        out.push(format!("simplex_port = {port}"));
+    }
     // Written only when set, so a node that never uses a proxy keeps a clean config file.
     for key in ["http_proxy", "socks_proxy"] {
         let v = str_of(key).or_else(|| get(key)).unwrap_or_else(|| "\"\"".into());

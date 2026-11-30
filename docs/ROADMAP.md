@@ -145,7 +145,7 @@ The detailed plan now lives in [PLAN-0.6.2-0.6.5.md](PLAN-0.6.2-0.6.5.md). The v
 | Version | Theme | State |
 |---|---|---|
 | 0.6.2 | Telegram, through a BotFather bot | **shipped** |
-| 0.6.3 | SimpleX | **viable — works through a SOCKS5 proxy that accepts auth; direct is blocked by the network. See [BLOCKED-0.6.3-SIMPLEX.md](BLOCKED-0.6.3-SIMPLEX.md)** |
+| 0.6.3 | SimpleX | **built — supervised bot, relay rotation, in-process proxy bridge. See [DESIGN-0.6.3-SIMPLEX.md](DESIGN-0.6.3-SIMPLEX.md)** |
 | 0.6.4 | Thirty days of uptime, drawn from `hourly_rollup` | **shipped** |
 | 0.6.5 | Windows, gated on a machine actually existing | not started |
 | 0.7.0 | Web push, gated on where the VAPID key lives | not started |

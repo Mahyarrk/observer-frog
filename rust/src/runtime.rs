@@ -49,7 +49,19 @@ pub fn build(cfg: &Config, poller_ref: Arc<Mutex<Option<Arc<poller::Poller>>>>) 
     )
     // Telegram's token and approved chats are read from here on every delivery, so a change made
     // in the GUI takes effect on the next alert instead of the next restart.
-    .with_db(cfg.db_path.clone());
+    .with_db(cfg.db_path.clone())
+    // The SimpleX bot lives beside the database, in its own directory: it is a process with a
+    // profile, not a value, and it must not share the operator's personal SimpleX data.
+    .with_simplex({
+        let dir = cfg
+            .db_path
+            .parent()
+            .map(|p| p.join("simplex"))
+            .unwrap_or_else(|| std::path::PathBuf::from("simplex"));
+        std::sync::Arc::new(std::sync::Mutex::new(
+            crate::simplex_route::Manager::new(dir),
+        ))
+    });
     let app = Arc::new(App::new(cfg.clone(), cfg.poll_interval));
     *app.notifier.lock().unwrap() = Some(notifier);
     app

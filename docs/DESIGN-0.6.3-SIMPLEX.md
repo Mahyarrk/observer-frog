@@ -75,9 +75,23 @@ first run   without the bot flag it prompts for a display name and exits on EOF
 auto-accept no contact flag exists; only --auto-accept-files
 ```
 
-## Still unknown
+## Settled during the build
 
-The exact WebSocket command and response for creating and reading the bot's address. A `/address`
-probe timed out — either the command needs the bot to have finished joining servers, or the frame
-handling in the probe was wrong. This is the next thing to settle, and it is the only thing standing
-between this design and an implementation.
+The open questions at the end of the original design are answered:
+
+```
+port 5225   what the observer passes for -p. NOT the CLI's default: with no -p it picks a
+            random free port, and 5223 is the relay's own SMP port, not ours.
+relay       the CLI ships a preset list compiled into the binary, and it includes .onion
+            addresses. -s must name a clearnet relay or the bot uses a relay it cannot reach.
+rotation    smp9 and smp8 published addresses; smp4 and smp16 returned timeoutError, back to
+            back on the same machine. The relay that worked in one run failed in the next,
+            so the observer now tries each in turn and remembers the one that answered.
+proxy       with a proxy set the CLI defaults relays to 443, which this network mangles
+            (HandshakeFailed Error_EOF). --smp-web-port-servers off forces 5223.
+auto-accept confirmed: no contact flag exists; only --auto-accept-files.
+address     /_address <userId> creates and publishes; /_show_address reads it back.
+send        /_send @<chatId> json [{msgContent:{type:"text",text:...}}]
+```
+
+See `BLOCKED-0.6.3-SIMPLEX.md` for the SOCKS proxy quirk and why a loopback bridge exists.

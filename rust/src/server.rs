@@ -661,6 +661,10 @@ pub const DASHBOARD_ROUTES: &[&str] = &[
     "/api/telegram/decide",
     "/api/telegram/remove",
     "/api/notify/test",
+    "/api/simplex",
+    "/api/simplex/create",
+    "/api/simplex/contacts",
+    "/api/simplex/accept",
     "/api/heads",
     "/api/pair",
     "/api/pair/ask",
@@ -1098,6 +1102,146 @@ fn route(
         ("GET" | "HEAD", p) if p == "/api/health" || p == "/status/api/health" => {
             (200, json_ct, json_bytes(&json!({"ok": true, "uptime_s": now() - app.started_ts})), false)
         }
+        ("GET", _) if normalized == "/api/simplex" => {
+            // Read-only: what the GUI needs to render the card without starting anything.
+            let cfg = crate::config::load(Some(&crate::settings::target(&app.cfg)))
+                .unwrap_or_else(|_| app.cfg.clone());
+            let sink = cfg.sinks.iter().find(|s| s.kind == "simplex").cloned();
+            let binary = crate::simplex::binary_present();
+            let (running, address, contacts, shim) = match app.notifier.lock().unwrap().as_ref() {
+                Some(n) => match &n.simplex {
+                    Some(m) => match m.lock() {
+                        Ok(g) => (
+                            g.status.running,
+                            g.status.address.clone(),
+                            g.status.contacts.clone(),
+                            g.status.shim.clone(),
+                        ),
+                        Err(_) => (false, String::new(), Vec::new(), None),
+                    },
+                    None => (false, String::new(), Vec::new(), None),
+                },
+                None => (false, String::new(), Vec::new(), None),
+            };
+            (
+                200,
+                json_ct,
+                json_bytes(&json!({
+                    "ok": true,
+                    "installed": binary,
+                    "version": binary,
+                    "running": running,
+                    "address": sink.as_ref().map(|s| s.simplex_address.clone()).unwrap_or(address),
+                    "contacts": contacts.iter().map(|(id, name, ready)| json!({
+                        "id": id, "name": name, "ready": ready,
+                    })).collect::<Vec<_>>(),
+                    "shim": shim,
+                    "configured": sink.is_some(),
+                })),
+                false,
+            )
+        }
+        // Starting a bot spawns a process and publishes an address, so it is operator-gated and
+        // POST-only: a GET must never have a side effect.
+        ("POST", _) if normalized == "/api/simplex/create" => {
+            let cfg = crate::config::load(Some(&crate::settings::target(&app.cfg)))
+                .unwrap_or_else(|_| app.cfg.clone());
+            let Some(sink) = cfg.sinks.iter().find(|s| s.kind == "simplex").cloned() else {
+                return (404, json_ct, json_bytes(&json!({
+                    "ok": false, "error": "no SimpleX route is configured",
+                })), false);
+            };
+            let result = match app.notifier.lock().unwrap().as_ref() {
+                Some(n) => match &n.simplex {
+                    Some(m) => match m.lock() {
+                        Ok(mut g) => g.ensure(&sink),
+                        Err(_) => Err("the route is in a bad state".to_string()),
+                    },
+                    None => Err("the route is not available".to_string()),
+                },
+                None => Err("the notifier is not running".to_string()),
+            };
+            match result {
+                Ok(()) => {
+                    let (address, shim) = match app.notifier.lock().unwrap().as_ref() {
+                        Some(n) => match &n.simplex {
+                            Some(m) => match m.lock() {
+                                Ok(g) => (g.status.address.clone(), g.status.shim.clone()),
+                                Err(_) => (String::new(), None),
+                            },
+                            None => (String::new(), None),
+                        },
+                        None => (String::new(), None),
+                    };
+                    // Persist the address so it survives a restart and the GUI can show it again.
+                    if !address.is_empty() {
+                        let target = crate::settings::target(&app.cfg);
+                        if let Ok(text) = std::fs::read_to_string(&target) {
+                            let updated = crate::settings::write_sink(
+                                &text,
+                                "simplex",
+                                &json!({ "simplex_address": address }),
+                            );
+                            let _ = std::fs::write(&target, updated);
+                        }
+                    }
+                    (200, json_ct, json_bytes(&json!({
+                        "ok": true, "address": address, "shim": shim,
+                    })), false)
+                }
+                Err(e) => (502, json_ct, json_bytes(&json!({ "ok": false, "error": e })), false),
+            }
+        }
+        ("POST", _) if normalized == "/api/simplex/contacts" => {
+            let cfg = crate::config::load(Some(&crate::settings::target(&app.cfg)))
+                .unwrap_or_else(|_| app.cfg.clone());
+            let Some(sink) = cfg.sinks.iter().find(|s| s.kind == "simplex").cloned() else {
+                return (404, json_ct, json_bytes(&json!({ "ok": false, "error": "no SimpleX route" })), false);
+            };
+            let result = match app.notifier.lock().unwrap().as_ref().and_then(|n| n.simplex.clone()) {
+                Some(m) => match m.lock() {
+                    Ok(mut g) => g.refresh_contacts(&sink).map(|_| g.status.contacts.clone()),
+                    Err(_) => Err("the route is in a bad state".to_string()),
+                },
+                None => Err("the route is not available".to_string()),
+            };
+            match result {
+                Ok(contacts) => (
+                    200,
+                    json_ct,
+                    json_bytes(&json!({
+                        "ok": true,
+                        "contacts": contacts.iter().map(|(id, name, ready)| json!({
+                            "id": id, "name": name, "ready": ready,
+                        })).collect::<Vec<_>>(),
+                    })),
+                    false,
+                ),
+                Err(e) => (502, json_ct, json_bytes(&json!({ "ok": false, "error": e })), false),
+            }
+        }
+        ("POST", _) if normalized == "/api/simplex/accept" => {
+            let body: Value = serde_json::from_slice(&req.body).unwrap_or(json!({}));
+            let Some(request_id) = body.get("request_id").and_then(|v| v.as_i64()) else {
+                return (400, json_ct, json_bytes(&json!({ "ok": false, "error": "request_id required" })), false);
+            };
+            let cfg = crate::config::load(Some(&crate::settings::target(&app.cfg)))
+                .unwrap_or_else(|_| app.cfg.clone());
+            let Some(sink) = cfg.sinks.iter().find(|s| s.kind == "simplex").cloned() else {
+                return (404, json_ct, json_bytes(&json!({ "ok": false, "error": "no SimpleX route" })), false);
+            };
+            let result = match app.notifier.lock().unwrap().as_ref().and_then(|n| n.simplex.clone()) {
+                Some(m) => match m.lock() {
+                    Ok(mut g) => g.accept(&sink, request_id),
+                    Err(_) => Err("the route is in a bad state".to_string()),
+                },
+                None => Err("the route is not available".to_string()),
+            };
+            match result {
+                Ok(()) => (200, json_ct, json_bytes(&json!({ "ok": true })), false),
+                Err(e) => (502, json_ct, json_bytes(&json!({ "ok": false, "error": e })), false),
+            }
+        }
         ("POST", _) if normalized == "/api/notify/test" => {
             // Publishes through the real sink code, so a test that passes means production works.
             // A route that has never been exercised is a belief, not a configuration.
@@ -1152,6 +1296,21 @@ fn route(
                         }
                         last
                     }
+                }
+                "simplex" => {
+                    // Goes through the same manager the live notifier uses, so a green answer means
+                    // production works — and a bot that was not running yet gets started here.
+                    let route = app.notifier.lock().unwrap().as_ref().and_then(|n| n.simplex.clone());
+                    let Some(route) = route else {
+                        return (503, json_ct, json_bytes(&json!({
+                            "ok": false, "error": "the SimpleX route is not available",
+                        })), false);
+                    };
+                    let outcome = match route.lock() {
+                        Ok(mut g) => g.publish(&sink, &event).map(|_| 200),
+                        Err(_) => Err("the SimpleX route is in a bad state".to_string()),
+                    };
+                    outcome
                 }
                 other => Err(format!("unknown route {other:?}")),
             };
@@ -2111,7 +2270,12 @@ mod tests {
             .filter(|r| DASHBOARD_ROUTES.contains(r))
             .collect();
         assert_eq!(shared, vec!["/api/report", "/api/health"]);
-        assert_eq!(DASHBOARD_ROUTES.len(), 32, "a route was added; classify it deliberately");
+        // 32 before SimpleX; its four routes are operator-gated: creating a bot spawns a process, so
+        // none of them may be reachable without a session.
+        assert_eq!(DASHBOARD_ROUTES.len(), 36, "a route was added; classify it deliberately");
+        for r in ["/api/simplex", "/api/simplex/create", "/api/simplex/contacts", "/api/simplex/accept"] {
+            assert!(!is_public(r), "{r} must require a session");
+        }
 
         // Auth routes are on the dashboard and split into public and session-required. Setup is
         // public but refuses once a password exists; status and login are public; the rest need a
