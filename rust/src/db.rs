@@ -155,6 +155,42 @@ pub fn forget_other_nodes(db_path: &Path, keep_node_id: &str) -> Result<usize, S
     Ok(removed)
 }
 
+/// The name a person recognises for a node: the display name if the operator set one, else the
+/// hostname the machine reported, else the id. An alert that says `watchdog` reads as a typo.
+pub fn node_label(db_path: &Path, node_id: &str) -> Option<String> {
+    let conn = connect(db_path).ok()?;
+    let mut stmt = conn
+        .prepare("SELECT display_name, reported_name, name FROM nodes WHERE node_id = ?1")
+        .ok()?;
+    let row = stmt
+        .query_row([node_id], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+            ))
+        })
+        .ok()?;
+    for candidate in [row.0, row.1, row.2] {
+        if !candidate.trim().is_empty() {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
+/// Hours and minutes in local time, for a human-readable stamp in an alert.
+pub fn local_hm(ts: i64) -> (u32, u32) {
+    unsafe {
+        let t = ts as libc::time_t;
+        let mut tm: libc::tm = std::mem::zeroed();
+        if libc::localtime_r(&t, &mut tm).is_null() {
+            return (0, 0);
+        }
+        (tm.tm_hour as u32, tm.tm_min as u32)
+    }
+}
+
 pub fn now() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
 }
