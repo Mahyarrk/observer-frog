@@ -19,7 +19,12 @@ cargo build --release
 ```
 
 That serves `http://127.0.0.1:8770/`. No configuration is needed to get value out of it: CPU, memory,
-disk and uptime appear immediately, and you start with zero services.
+disk and uptime appear immediately, and you start with zero services. The first run writes
+`~/.config/observer-frog/config.toml` so there is something to edit, and so `install` has a file to
+point the service at.
+
+Reachable only from this machine by default. Settings → This Node → Network switches that to every
+interface, or to one address you choose, which is what a phone installing the PWA needs.
 
 To have it come back on its own:
 
