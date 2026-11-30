@@ -727,11 +727,7 @@
       cursor: not-allowed;
       background: color-mix(in srgb, var(--card) 70%, #000 30%);
     }
-    .settings-proxy-block {
-      margin-top: 14px;
-      padding-top: 12px;
-      border-top: 1px solid var(--border);
-    }
+
     .settings-heads { display: flex; flex-direction: column; gap: 8px; }
     .settings-add { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
     .settings-select, .settings-add input {
@@ -2287,6 +2283,7 @@
           <button class="settings-subtab" type="button" role="tab" data-subtab="pairing">Pairing</button>
           <button class="settings-subtab" type="button" role="tab" data-subtab="access">Access</button>
           <button class="settings-subtab" type="button" role="tab" data-subtab="notify">Notifications</button>
+          <button class="settings-subtab" type="button" role="tab" data-subtab="proxy">Proxy</button>
           </div>
 
         <div class="settings-panel" data-panel="node">
@@ -2465,6 +2462,40 @@
           </div>
         </div>
 
+        <div class="settings-panel" data-panel="proxy" hidden>
+          <div class="settings-card">
+            <h2 class="settings-title">Proxy</h2>
+            <p class="settings-hint">
+              One proxy for outbound alerts, used when this node cannot reach a service directly.
+              It is off by default on purpose: an alert routed through the proxy it is watching stays
+              silent during exactly the outage that matters.
+            </p>
+            <label class="settings-check">
+              <input type="checkbox" id="proxy-on" />
+              <span>Send alerts through a proxy</span>
+            </label>
+            <p class="settings-hint" id="proxy-role-note"></p>
+
+            <label class="settings-field">
+              <span>HTTP proxy</span>
+              <input type="text" id="proxy-http" spellcheck="false" placeholder="x.x.x.x:yyyy" disabled />
+            </label>
+            <label class="settings-field">
+              <span>SOCKS proxy</span>
+              <input type="text" id="proxy-socks" spellcheck="false" placeholder="x.x.x.x:yyyy" disabled />
+            </label>
+            <p class="settings-hint">
+              Both are required when the box is ticked. Alerts use one each:
+              <strong>ntfy, webhook and Telegram</strong> send through the HTTP proxy;
+              <strong>SimpleX</strong> sends through the SOCKS proxy, because the bot speaks SOCKS5 only.
+            </p>
+            <div class="settings-route-actions">
+              <button class="settings-btn" id="proxy-save" type="button">Save</button>
+            </div>
+            <p class="settings-note" id="proxy-note"></p>
+          </div>
+        </div>
+
         <div class="settings-panel" data-panel="pairing" hidden>
         <div class="settings-card" id="pair-card">
           <h2 class="settings-title">Pairing requests</h2>
@@ -2576,7 +2607,7 @@
       const API_BASE = (window.location.pathname.replace(/\/$/, '') || '');
       // Bump on every shell change. Declared before first use: a `const` referenced above its
       // declaration throws a TDZ error and takes the whole script down (it did).
-      const BUILD = 'of-71';
+      const BUILD = 'of-72';
       // Show the address actually in use, not a baked-in host.
       (function () {
         const el = document.getElementById('brand-url');
@@ -4374,9 +4405,6 @@
         const id = 'route-' + route.kind;
         const enabled = !!(cfg && cfg.enabled);
         const dis = enabled ? '' : ' disabled';
-        // The proxy is its own switch: its fields are usable only when it is ticked, and only when
-        // the route itself is on.
-        const proxyOn = enabled && !!(cfg && cfg.use_proxy);
         return `
           <div class="settings-subcard" id="${id}">
             <div class="settings-route-head">
@@ -4419,41 +4447,96 @@
               <p class="settings-note" id="${id}-note"></p>
             </div>
             <p class="settings-hint">${route.hint}</p>
-            <div class="settings-proxy-block">
-              <label class="settings-check">
-                <input type="checkbox" id="${id}-proxy" ${cfg && cfg.use_proxy ? 'checked' : ''}${dis} />
-                <span>Send through a proxy</span>
-              </label>
-              <p class="settings-hint">
-                For SimpleX and Telegram. Leave it off for ntfy and webhook: those reach their
-                servers directly.
-              </p>
-              <label class="settings-field">
-                <span>HTTP proxy</span>
-                <input type="text" id="${id}-http-proxy" spellcheck="false"
-                  placeholder="192.0.2.10:8080" value="${cfg ? String(cfg.http_proxy || '').replace(/"/g, '&quot;') : ''}"
-                  ${proxyOn ? '' : ' disabled'} />
-              </label>
-              <label class="settings-field">
-                <span>SOCKS proxy</span>
-                <input type="text" id="${id}-socks-proxy" spellcheck="false"
-                  placeholder="192.0.2.10:1080" value="${cfg ? String(cfg.socks_proxy || '').replace(/"/g, '&quot;') : ''}"
-                  ${proxyOn ? '' : ' disabled'} />
-              </label>
-              <p class="settings-hint">
-                Ticking the box makes both endpoints required. SimpleX sends through the SOCKS one
-                (it speaks SOCKS only); Telegram and the HTTP routes use the HTTP one.
-              </p>
-              <p class="settings-hint" style="color: var(--down-color);">
-                Off by default on purpose. An alert routed through the proxy it is watching stays
-                silent during exactly the outage that matters.
-              </p>
-              <div class="settings-route-actions">
-                <button class="settings-btn" id="${id}-proxy-save" type="button"${dis}>Save proxy</button>
-              </div>
-              <p class="settings-note" id="${id}-proxy-note"></p>
-            </div>
           </div>`;
+      }
+
+      // ---- Proxy tab -----------------------------------------------------------------------
+      // One proxy for the node, not a field per route. Both endpoints are collected because each
+      // sink uses a different one; the server fans them out across every route.
+      let proxyLoaded = false;
+      async function loadProxy(force) {
+        if (proxyLoaded && !force) return;
+        const onBox = document.getElementById('proxy-on');
+        const http = document.getElementById('proxy-http');
+        const socks = document.getElementById('proxy-socks');
+        const note = document.getElementById('proxy-note');
+        const role = document.getElementById('proxy-role-note');
+        if (!onBox) return;
+        let d = {};
+        try { d = await (await fetch('api/settings', { cache: 'no-store' })).json(); } catch (_) {}
+
+        // The values live on the sinks, so read the first one that carries them: the tab shows one
+        // proxy, and the server keeps every route in step with it.
+        const sinks = Array.isArray(d.sinks) ? d.sinks : [];
+        const withProxy = sinks.find((s) => s && (s.http_proxy || s.socks_proxy || s.use_proxy)) || {};
+        const anyOn = sinks.some((s) => s && s.use_proxy);
+
+        onBox.checked = anyOn;
+        http.value = withProxy.http_proxy || '';
+        socks.value = withProxy.socks_proxy || '';
+        // Disabled until the box is ticked, so it is obvious the fields belong to the switch.
+        http.disabled = !anyOn;
+        socks.disabled = !anyOn;
+
+        const isHead = !!d.serve;
+        if (role) {
+          role.textContent = isHead
+            ? ''
+            : 'This machine is a tail. Alerts are sent by the head, so a proxy here has no effect.';
+          role.style.color = isHead ? '' : 'var(--down-color)';
+        }
+        if (note) { note.textContent = ''; note.style.color = ''; }
+        proxyLoaded = true;
+      }
+
+      function initProxyTab() {
+        const onBox = document.getElementById('proxy-on');
+        const http = document.getElementById('proxy-http');
+        const socks = document.getElementById('proxy-socks');
+        const note = document.getElementById('proxy-note');
+        if (!onBox) return;
+        const say = (msg, bad) => {
+          if (!note) return;
+          note.textContent = msg || '';
+          note.style.color = bad ? 'var(--down-color)' : '';
+        };
+
+        const gate = () => {
+          const on_ = onBox.checked;
+          http.disabled = !on_;
+          socks.disabled = !on_;
+        };
+        onBox.addEventListener('change', () => { gate(); say(''); });
+        gate();
+
+        document.getElementById('proxy-save').addEventListener('click', async () => {
+          const on_ = onBox.checked;
+          // Both are required when ticked: each sink needs a different one, so a half-filled proxy
+          // would leave one route unable to send and stay silent about it.
+          if (on_) {
+            const missing = [];
+            if (!http.value.trim()) missing.push('the HTTP proxy');
+            if (!socks.value.trim()) missing.push('the SOCKS proxy');
+            if (missing.length) {
+              return say('both are needed: fill in ' + missing.join(' and '), true);
+            }
+          }
+          try {
+            const r = await fetch('api/settings', {
+              method: 'POST', headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                proxy: {
+                  use_proxy: on_,
+                  http_proxy: http.value.trim(),
+                  socks_proxy: socks.value.trim(),
+                },
+              }),
+            });
+            const d = await r.json().catch(() => ({}));
+            if (!r.ok || d.ok === false) { return say(d.error || 'could not save the proxy', true); }
+            say(on_ ? 'saved: alerts go out through the proxy' : 'saved: alerts go out directly');
+          } catch (e) { say('failed: ' + e, true); }
+        });
       }
 
       async function buildRoutes(force) {
@@ -4531,36 +4614,6 @@
           await saveRoute(route, note);
         });
 
-        // The proxy tick is its own control: it enables the two endpoint fields and, when ticked,
-        // requires one of them. Saving the route with a tick and no endpoint would store a proxy
-        // that cannot work.
-        const proxyFields = () => ['http-proxy', 'socks-proxy'].map((s) => document.getElementById(id + '-' + s)).filter(Boolean);
-        const proxyNote = (msg, bad) => {
-          const el = document.getElementById(id + '-proxy-note');
-          if (!el) return;
-          el.textContent = msg || '';
-          el.style.color = bad ? 'var(--down-color)' : '';
-        };
-        bind(id + '-proxy', () => {
-          const on_ = tick('proxy');
-          proxyFields().forEach((e) => { e.disabled = !on_; });
-          proxyNote('');
-        });
-        bind(id + '-proxy-save', async () => {
-          // Ticked means both endpoints are required. A half-filled proxy is a configuration that
-          // cannot work, so it is refused here rather than saved and discovered during an outage.
-          if (tick('proxy')) {
-            const missing = ['http-proxy', 'socks-proxy'].filter((s) => !val(s).trim());
-            if (missing.length) {
-              return proxyNote(
-                'both endpoints are needed: fill in ' + missing.map((s) => s.replace('-', ' ')).join(' and '),
-                true,
-              );
-            }
-          }
-          await saveRoute(route, proxyNote);
-        });
-
         bind(id + '-save', () => saveRoute(route, note));
 
         bind(id + '-test', async () => {
@@ -4607,9 +4660,9 @@
                 topic: route.topic ? val('topic') : '',
                 chat_id: route.chat ? val('chat_id') : '',
                 token_env: val('token'),
-                use_proxy: tick('proxy'),
-                http_proxy: val('http-proxy'),
-                socks_proxy: val('socks-proxy'),
+                // The proxy is a node-wide setting on its own tab, not a field on this card. Leaving
+                // it out of the payload is deliberate: the server keeps the route's existing values,
+                // so saving a route cannot silently switch the proxy off.
               },
             }),
           });
@@ -5253,6 +5306,7 @@
       if (elTabLive) elTabLive.addEventListener('click', () => switchTab('live'));
       if (elTabHistory) elTabHistory.addEventListener('click', () => switchTab('history'));
       initSettings();
+      initProxyTab();
       if (elHistorySearch) elHistorySearch.addEventListener('input', () => renderHistory());
       const elHistoryReload = document.getElementById('history-reload');
       if (elHistoryReload) elHistoryReload.addEventListener('click', () => fetchHistory(true));
@@ -5295,6 +5349,7 @@
           // Built on arrival rather than at boot: a tail has nothing to build, and the route cards
           // need the current config, which the poll refreshes.
           if (b.dataset.subtab === 'notify') buildRoutes(true);
+        if (b.dataset.subtab === 'proxy') loadProxy(true);
         });
       });
       try {
