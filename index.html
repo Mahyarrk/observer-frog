@@ -816,7 +816,19 @@
       padding: 10px 12px; border-radius: 9px;
       background: var(--bg-subtle); border: 1px solid var(--border-subtle); font-size: 12px;
     }
-    .settings-head-meta { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+    .settings-head-meta { display: flex; flex-direction: column; gap: 3px; min-width: 0; flex: 1 1 auto; }
+    /* Buttons travel as one unit: as separate children of a space-between row they took the two
+       remaining slots and, with different padding, sat on different baselines. */
+    .settings-head-actions { display: flex; align-items: center; gap: 8px; flex: 0 0 auto; }
+    /* `.settings-btn` sets `align-self: flex-start` for use in column layouts. Left alone here it
+       pins one button to the top while the other stretches, which is what made the pair staggered. */
+    .settings-head-actions > * { align-self: center; }
+    .settings-head-actions .settings-btn,
+    .settings-head-actions .settings-remove { font-size: 12px; padding: 7px 12px; }
+    /* A chat status is prose, not a URL, so it may break between words but never inside one. */
+    .settings-head-status {
+      font-size: 11px; opacity: .7; word-break: normal; overflow-wrap: break-word;
+    }
     .settings-head-name { font-weight: 600; }
     .settings-head-url { font-family: var(--font-mono); font-size: 11px; opacity: .7; word-break: break-all; }
 
@@ -2607,7 +2619,7 @@
       const API_BASE = (window.location.pathname.replace(/\/$/, '') || '');
       // Bump on every shell change. Declared before first use: a `const` referenced above its
       // declaration throws a TDZ error and takes the whole script down (it did).
-      const BUILD = 'of-75';
+      const BUILD = 'of-76';
       // Show the address actually in use, not a baked-in host.
       (function () {
         const el = document.getElementById('brand-url');
@@ -4131,12 +4143,14 @@
             <div class="settings-head" data-chat="${escapeHtml(c.chat_id)}">
               <div class="settings-head-meta">
                 <span class="settings-head-name">${who}</span>
-                <span class="settings-head-url">${pending ? 'waiting for your decision' : 'approved · receives alerts'}</span>
+                <span class="settings-head-status">${pending ? 'waiting for your decision' : 'approved · receives alerts'}</span>
               </div>
+              <div class="settings-head-actions">
               ${pending
                 ? `<button class="settings-btn" type="button" data-tg-approve="${escapeHtml(c.chat_id)}">Approve</button>
                    <button class="settings-remove" type="button" data-tg-decline="${escapeHtml(c.chat_id)}">Decline</button>`
                 : `<button class="settings-remove" type="button" data-tg-remove="${escapeHtml(c.chat_id)}">Remove</button>`}
+              </div>
             </div>`;
         }).join('');
         return rows;
