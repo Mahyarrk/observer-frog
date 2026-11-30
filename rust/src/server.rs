@@ -1677,14 +1677,11 @@ fn route(
             }
             // Prove it before storing it. A token that does not identify a bot is a typo, and
             // storing it would leave the page claiming a route that cannot work.
-            let base = crate::config::load(Some(&crate::settings::target(&app.cfg)))
+            // Re-read the file: the Proxy tab may have been saved since this process started.
+            let sink = crate::config::load(Some(&crate::settings::target(&app.cfg)))
                 .unwrap_or_else(|_| app.cfg.clone())
-                .sinks
-                .iter()
-                .find(|s| s.kind == "telegram")
-                .map(|s| s.url.clone())
-                .unwrap_or_default();
-            match crate::telegram_api::get_me(&base, &token) {
+                .telegram_sink();
+            match crate::telegram_api::get_me(&sink, &token) {
                 Ok(id) => {
                     if let Err(e) = crate::telegram::set_setting(db, crate::telegram::TOKEN_KEY, &token) {
                         return (500, json_ct, json_bytes(&json!({"ok": false, "error": e})), false);

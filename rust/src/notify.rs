@@ -285,7 +285,13 @@ impl Sink {
 }
 
 fn agent_for(sink: &Sink) -> ureq::Agent {
-    let builder = ureq::AgentBuilder::new().timeout(std::time::Duration::from_secs(6));
+    agent_for_timeout(sink, std::time::Duration::from_secs(6))
+}
+
+/// The same proxy rule with a caller-chosen timeout. `getMe` and the `getUpdates` long poll need
+/// longer than an alert send, and they must still honour the operator's proxy.
+pub fn agent_for_timeout(sink: &Sink, timeout: std::time::Duration) -> ureq::Agent {
+    let builder = ureq::AgentBuilder::new().timeout(timeout);
     let endpoint = sink.proxy_endpoint();
     match endpoint {
         Some(ep) => {

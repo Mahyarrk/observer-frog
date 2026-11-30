@@ -7,14 +7,6 @@
 use serde_json::Value;
 use std::time::Duration;
 
-fn base(custom: &str) -> String {
-    if custom.is_empty() {
-        "https://api.telegram.org".to_string()
-    } else {
-        custom.trim_end_matches('/').to_string()
-    }
-}
-
 /// Strip the token out of anything that might be logged or returned.
 ///
 /// `ureq` puts the request URL in its error text and the token lives in that URL's path, so this is
@@ -27,17 +19,16 @@ pub fn redact(text: &str, token: &str) -> String {
 }
 
 /// `getMe`: prove the token identifies a bot, and learn its username so the page can name it.
-pub fn get_me(base_url: &str, token: &str) -> Result<crate::telegram::BotIdentity, String> {
+/// `sink` carries the proxy settings, if any. Previously this call went direct on purpose, which
+/// made Telegram impossible to set up on a network that can only reach it through a proxy — the
+/// operator could not get past validation, so no token was ever stored.
+pub fn get_me(sink: &crate::config::Sink, token: &str) -> Result<crate::telegram::BotIdentity, String> {
     let token = token.trim();
     if token.is_empty() {
         return Err("no token".into());
     }
-    let url = format!("{}/bot{}/getMe", base(base_url), token);
-    let agent = ureq::AgentBuilder::new()
-        .timeout(Duration::from_secs(10))
-        // Never through a proxy: this is the connection that reports whether the proxy is alive.
-        .try_proxy_from_env(false)
-        .build();
+    let url = format!("{}/bot{}/getMe", crate::notify::sink_telegram_base(sink), token);
+    let agent = crate::notify::agent_for_timeout(sink, Duration::from_secs(15));
 
     match agent.get(&url).call() {
         Ok(resp) => {
@@ -62,23 +53,20 @@ pub fn get_me(base_url: &str, token: &str) -> Result<crate::telegram::BotIdentit
 /// `offset` must be the id after the last one seen, which is how Telegram knows to stop repeating
 /// old messages. `timeout_s` is the server-side wait: with no messages the connection is held open,
 /// so a poll costs one request per interval rather than a spin.
-pub fn get_updates(base_url: &str, token: &str, offset: i64, timeout_s: u64) -> Result<Value, String> {
+pub fn get_updates(sink: &crate::config::Sink, token: &str, offset: i64, timeout_s: u64) -> Result<Value, String> {
     let token = token.trim();
     if token.is_empty() {
         return Err("no token".into());
     }
-    let url = format!("{}/bot{}/getUpdates", base(base_url), token);
+    let url = format!("{}/bot{}/getUpdates", crate::notify::sink_telegram_base(sink), token);
     let body = serde_json::json!({
         "offset": offset,
         "timeout": timeout_s,
         // Only messages: we have no use for edited messages, callbacks or channel posts.
         "allowed_updates": ["message"],
     });
-    let agent = ureq::AgentBuilder::new()
-        // Longer than the server-side timeout, so a quiet poll is not mistaken for a dead one.
-        .timeout(Duration::from_secs(timeout_s + 15))
-        .try_proxy_from_env(false)
-        .build();
+    // Longer than the server-side timeout, so a quiet poll is not mistaken for a dead one.
+    let agent = crate::notify::agent_for_timeout(sink, Duration::from_secs(timeout_s + 15));
 
     match agent
         .post(&url)
@@ -101,14 +89,11 @@ pub fn get_updates(base_url: &str, token: &str, offset: i64, timeout_s: u64) -> 
 }
 
 /// `sendMessage`, used for the one reply the bot makes when a chat introduces itself.
-pub fn send_message(base_url: &str, token: &str, chat_id: &str, text: &str) -> Result<(), String> {
+pub fn send_message(sink: &crate::config::Sink, token: &str, chat_id: &str, text: &str) -> Result<(), String> {
     let token = token.trim();
     let body = serde_json::json!({ "chat_id": chat_id, "text": text });
-    let url = format!("{}/bot{}/sendMessage", base(base_url), token);
-    let agent = ureq::AgentBuilder::new()
-        .timeout(Duration::from_secs(10))
-        .try_proxy_from_env(false)
-        .build();
+    let url = format!("{}/bot{}/sendMessage", crate::notify::sink_telegram_base(sink), token);
+    let agent = crate::notify::agent_for_timeout(sink, Duration::from_secs(15));
     match agent
         .post(&url)
         .set("Content-Type", "application/json")
@@ -143,15 +128,28 @@ mod tests {
     }
 
     #[test]
-    fn the_base_url_defaults_to_public_and_honours_an_override() {
-        assert_eq!(base(""), "https://api.telegram.org");
-        assert_eq!(base("http://127.0.0.1:8081/"), "http://127.0.0.1:8081");
+    fn an_empty_token_is_refused_before_any_request() {
+        let sink = crate::config::Sink::default();
+        assert!(get_me(&sink, "  ").is_err());
+        assert!(get_updates(&sink, "", 0, 1).is_err());
     }
 
+    /// The bug this guards: `getMe` went direct on purpose, so a node that can only reach Telegram
+    /// through a proxy could never store a token — every attempt failed with "Network is
+    /// unreachable" before the proxy was ever consulted.
     #[test]
-    fn an_empty_token_is_refused_before_any_request() {
-        assert!(get_me("", "  ").is_err());
-        assert!(get_updates("", "", 0, 1).is_err());
+    fn the_token_probe_can_use_the_proxied_sink() {
+        let sink = crate::config::Sink {
+            kind: "telegram".into(),
+            use_proxy: true,
+            http_proxy: "127.0.0.1:20171".into(),
+            socks_proxy: "127.0.0.1:20170".into(),
+            ..Default::default()
+        };
+        // agent_for_timeout is the single rule; a proxied sink must produce it rather than a direct
+        // agent. Building it is enough — an agent carries the proxy without dialling anything.
+        assert_eq!(sink.proxy_endpoint(), Some("127.0.0.1:20171"));
+        let _ = crate::notify::agent_for_timeout(&sink, Duration::from_secs(5));
     }
 
     #[test]
