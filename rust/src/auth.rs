@@ -122,7 +122,14 @@ pub fn verify_password(db_path: &Path, password: &str) -> bool {
 /// It is not a secret and is not treated as one: it exists so the first visit needs no ceremony,
 /// and `password_must_change` keeps the dashboard shut until it has been replaced. A default that
 /// merely unlocked the door would be worse than no password at all, because nobody would check.
-pub const DEFAULT_PASSWORD: &str = "123456";
+///
+/// It must satisfy `MIN_PASSWORD_LEN`, or the operator cannot set it again through `passwd` and the
+/// must-change flow has no valid destination. A six-character default was rejected by the very
+/// setter it relies on; the compile-time check below keeps the two rules from drifting apart again.
+pub const DEFAULT_PASSWORD: &str = "12345678";
+
+const _: () = assert!(DEFAULT_PASSWORD.len() >= MIN_PASSWORD_LEN);
+const _: () = assert!(DEFAULT_PASSWORD.len() <= MAX_PASSWORD_LEN);
 
 const KEY_MUST_CHANGE: &str = "password_must_change";
 
@@ -332,6 +339,34 @@ pub fn set_cookie(token: &str, lifetime_s: i64, secure: bool) -> String {
 
 pub fn clear_cookie() -> String {
     format!("{COOKIE_NAME}=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0")
+}
+
+#[cfg(test)]
+mod default_password_tests {
+    use super::*;
+
+    #[test]
+    fn the_default_password_can_actually_be_set() {
+        // The setter enforces a minimum length, and the must-change flow has nowhere to go if the
+        // default cannot be set. These two rules drifting apart is what broke a live install.
+        assert!(DEFAULT_PASSWORD.len() >= MIN_PASSWORD_LEN);
+        assert!(DEFAULT_PASSWORD.len() <= MAX_PASSWORD_LEN);
+    }
+
+    #[test]
+    fn the_default_password_passes_the_real_setter() {
+        let dir = std::env::temp_dir().join(format!("of-pw-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("t.db");
+        let _ = std::fs::remove_file(&p);
+        // The schema must exist before a password can be stored; that is the same order a fresh
+        // install follows.
+        let _ = crate::db::init(&p).expect("schema");
+        let _ = ensure_default_password(&p);
+        let out = set_password(&p, DEFAULT_PASSWORD);
+        assert!(out.is_ok(), "the documented default must be settable: {out:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
 
 #[cfg(test)]
