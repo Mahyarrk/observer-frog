@@ -2619,7 +2619,7 @@
       const API_BASE = (window.location.pathname.replace(/\/$/, '') || '');
       // Bump on every shell change. Declared before first use: a `const` referenced above its
       // declaration throws a TDZ error and takes the whole script down (it did).
-      const BUILD = 'of-77';
+      const BUILD = 'of-78';
       // Show the address actually in use, not a baked-in host.
       (function () {
         const el = document.getElementById('brand-url');
@@ -4233,6 +4233,13 @@
         }
         stateBox.innerHTML = simplexStateHtml(d);
         if (contactsBox) contactsBox.innerHTML = simplexContactsHtml(d);
+        // One button, two jobs: it deletes when a bot exists and creates when none does.
+        const btn = document.getElementById('sx-create');
+        if (btn) {
+          const exists = !!d.configured;
+          btn.dataset.has = exists ? '1' : '0';
+          if (btn.dataset.armed !== '1') btn.textContent = exists ? 'Delete bot' : 'Create bot';
+        }
         // Explain the proxy bridge where it matters, not in a manual.
         const proxyNote = document.getElementById('sx-proxy-note');
         if (proxyNote) {
@@ -4254,8 +4261,35 @@
           el.style.color = bad ? 'var(--down-color)' : '';
         };
         const create = document.getElementById('sx-create');
+        const hasBot = () => create && create.dataset.has === '1';
         if (create) {
           create.addEventListener('click', async () => {
+            if (hasBot()) {
+              // Deleting throws away a published identity, so it takes two presses.
+              if (create.dataset.armed !== '1') {
+                create.dataset.armed = '1';
+                create.textContent = 'Press again to delete';
+                note('This deletes the bot and its address. The link stops working.', true);
+                setTimeout(() => {
+                  create.dataset.armed = '0';
+                  create.textContent = 'Delete bot';
+                }, 4000);
+                return;
+              }
+              create.disabled = true;
+              note('Deleting the bot…');
+              try {
+                const r = await fetch(endpointFor('/api/simplex/remove'), {
+                  method: 'POST', headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({}),
+                });
+                const d = await r.json().catch(() => ({}));
+                note(d.ok ? 'Bot deleted. Create a new one when you are ready.' : (d.error || 'Could not delete it.'), !d.ok);
+                await loadSimplex();
+              } catch (e) { note('Could not reach the service.', true); }
+              finally { create.disabled = false; }
+              return;
+            }
             create.disabled = true;
             note('Creating the bot and publishing its address — this can take a minute…');
             try {
