@@ -100,6 +100,34 @@ impl Manager {
     }
 
     /// Ensure the bot is up and its address is known. Idempotent.
+    /// Remove the bot entirely: stop it, delete its profile, and forget the address.
+    ///
+    /// A published address is an identity, so this is an operator action rather than a routine one.
+    /// Without it a stale profile pins the node to an address nothing is listening on, and "create"
+    /// silently resumes that corpse instead of publishing a new one.
+    pub fn remove(&mut self) -> Result<(), String> {
+        self.stop_bot();
+        self.stop_shim();
+        self.status.address.clear();
+        self.status.contacts.clear();
+        self.status.running = false;
+        self.status.shim = None;
+        self.status.relay.clear();
+        self.status.last_error = None;
+        self.user_id = 0;
+        match std::fs::remove_dir_all(&self.data_dir) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(format!("could not remove the bot profile: {e}")),
+        }
+    }
+
+    /// True when a profile exists on disk, whether or not it is currently running.
+    pub fn has_profile(&self) -> bool {
+        self.data_dir.join("bot").join("bot_chat.db").exists()
+            || self.data_dir.join("bot_chat.db").exists()
+    }
+
     pub fn ensure(&mut self, sink: &Sink) -> Result<(), String> {
         if let Some(bot) = self.bot.as_mut() {
             if bot.is_running() && !self.status.address.is_empty() {

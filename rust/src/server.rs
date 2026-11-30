@@ -663,6 +663,7 @@ pub const DASHBOARD_ROUTES: &[&str] = &[
     "/api/notify/test",
     "/api/simplex",
     "/api/simplex/create",
+    "/api/simplex/remove",
     "/api/simplex/contacts",
     "/api/simplex/accept",
     "/api/heads",
@@ -1108,21 +1109,23 @@ fn route(
                 .unwrap_or_else(|_| app.cfg.clone());
             let sink = cfg.route_for("simplex");
             let binary = crate::simplex::binary_present();
-            let (running, address, contacts, shim) = match app.notifier.lock().unwrap().as_ref() {
-                Some(n) => match &n.simplex {
-                    Some(m) => match m.lock() {
-                        Ok(g) => (
-                            g.status.running,
-                            g.status.address.clone(),
-                            g.status.contacts.clone(),
-                            g.status.shim.clone(),
-                        ),
-                        Err(_) => (false, String::new(), Vec::new(), None),
+            let (running, address, contacts, shim, has_profile) =
+                match app.notifier.lock().unwrap().as_ref() {
+                    Some(n) => match &n.simplex {
+                        Some(m) => match m.lock() {
+                            Ok(g) => (
+                                g.status.running,
+                                g.status.address.clone(),
+                                g.status.contacts.clone(),
+                                g.status.shim.clone(),
+                                g.has_profile(),
+                            ),
+                            Err(_) => (false, String::new(), Vec::new(), None, false),
+                        },
+                        None => (false, String::new(), Vec::new(), None, false),
                     },
-                    None => (false, String::new(), Vec::new(), None),
-                },
-                None => (false, String::new(), Vec::new(), None),
-            };
+                    None => (false, String::new(), Vec::new(), None, false),
+                };
             (
                 200,
                 json_ct,
@@ -1136,14 +1139,49 @@ fn route(
                         "id": id, "name": name, "ready": ready,
                     })).collect::<Vec<_>>(),
                     "shim": shim,
-                    // A route is always available now; what matters is whether a bot is up.
-                    "configured": true,
+                    // A route is always available now; what matters is whether a profile exists, so
+                    // the one button can read "Create" or "Delete".
+                    "configured": has_profile,
                 })),
                 false,
             )
         }
         // Starting a bot spawns a process and publishes an address, so it is operator-gated and
         // POST-only: a GET must never have a side effect.
+        ("POST", _) if normalized == "/api/simplex/remove" => {
+            let result = match app.notifier.lock().unwrap().as_ref() {
+                Some(n) => match &n.simplex {
+                    Some(m) => match m.lock() {
+                        Ok(mut g) => g.remove(),
+                        Err(_) => Err("the route is in a bad state".to_string()),
+                    },
+                    None => Err("the route is not available".to_string()),
+                },
+                None => Err("the notifier is not running".to_string()),
+            };
+            match result {
+                Ok(()) => {
+                    // The address is also written into the config, and leaving it there would make
+                    // the next start resume a bot whose profile no longer exists.
+                    let target = crate::settings::target(&app.cfg);
+                    if let Ok(text) = std::fs::read_to_string(&target) {
+                        let updated = crate::settings::write_sink(
+                            &text,
+                            "simplex",
+                            &json!({ "simplex_address": "" }),
+                        );
+                        let _ = std::fs::write(&target, updated);
+                    }
+                    (200, json_ct, json_bytes(&json!({ "ok": true, "removed": true })), false)
+                }
+                Err(e) => (
+                    500,
+                    json_ct,
+                    json_bytes(&json!({ "ok": false, "error": e })),
+                    false,
+                ),
+            }
+        }
         ("POST", _) if normalized == "/api/simplex/create" => {
             let cfg = crate::config::load(Some(&crate::settings::target(&app.cfg)))
                 .unwrap_or_else(|_| app.cfg.clone());
@@ -2266,8 +2304,16 @@ mod tests {
         assert_eq!(shared, vec!["/api/report", "/api/health"]);
         // 32 before SimpleX; its four routes are operator-gated: creating a bot spawns a process, so
         // none of them may be reachable without a session.
-        assert_eq!(DASHBOARD_ROUTES.len(), 36, "a route was added; classify it deliberately");
-        for r in ["/api/simplex", "/api/simplex/create", "/api/simplex/contacts", "/api/simplex/accept"] {
+        // 37 after `/api/simplex/remove`, which deletes a published identity and so is operator-gated
+        // for the same reason the create route is.
+        assert_eq!(DASHBOARD_ROUTES.len(), 37, "a route was added; classify it deliberately");
+        for r in [
+            "/api/simplex",
+            "/api/simplex/create",
+            "/api/simplex/remove",
+            "/api/simplex/contacts",
+            "/api/simplex/accept",
+        ] {
             assert!(!is_public(r), "{r} must require a session");
         }
 
