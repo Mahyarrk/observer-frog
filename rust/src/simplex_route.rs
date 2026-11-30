@@ -178,7 +178,18 @@ impl Manager {
         // nothing. The profile is recreated each attempt, because a bot that has bound itself to a
         // dead relay will not simply switch.
         let mut last_error = String::new();
-        for relay in crate::simplex::RELAYS {
+        // The operator's own relays first: a self-hosted server is the one they chose, so trying a
+        // stranger's server before their own would be backwards. The public list stays as fallback,
+        // because one relay failing must not leave notifications with nowhere to go.
+        let mut relays: Vec<String> = sink
+            .simplex_relays
+            .split([',', '\n'])
+            .map(|s| s.trim().to_string())
+            .filter(|s| s.starts_with("smp://"))
+            .collect();
+        relays.extend(crate::simplex::RELAYS.iter().map(|s| s.to_string()));
+
+        for relay in &relays {
             if self.bot.is_some() {
                 // A previous attempt left a process holding the port.
                 self.stop_bot();
