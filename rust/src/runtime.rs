@@ -42,6 +42,9 @@ pub fn build(cfg: &Config, poller_ref: Arc<Mutex<Option<Arc<poller::Poller>>>>) 
     if let Some(first) = cfg.sinks.first() {
         topics.insert("ntfy".to_string(), first.topic.clone());
     }
+    // The node's own name, resolved by Config from `[node] name` or the hostname. Recorded once so
+    // an alert names the machine a person recognises rather than its database id.
+    crate::notify::remember_node_name(&cfg.node_name);
     let notifier = Notifier::new(
         cfg.sinks.clone(),
         topics,

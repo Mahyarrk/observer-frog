@@ -164,12 +164,36 @@ pub fn events_from_changes(changes: &[Change], dashboard_url: &str, db_path: Opt
 
 /// The machine as a reader knows it. `watchdog` is an id, not a name: on the phone it reads as a
 /// stray word, so the hostname the node reported is what we print.
+/// The name this machine calls itself: `[node] name` from the config, else the hostname. Set once
+/// at startup and read here, so an alert never has to know about config loading.
+static LOCAL_NODE_NAME: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+pub fn remember_node_name(name: &str) {
+    let _ = LOCAL_NODE_NAME.set(name.to_string());
+}
+
+fn local_node_name() -> String {
+    LOCAL_NODE_NAME
+        .get()
+        .cloned()
+        .unwrap_or_else(crate::config::hostname)
+}
+
 fn device_of(db_path: Option<&std::path::Path>, node_id: &str) -> String {
-    let named = db_path.and_then(|p| crate::db::node_label(p, node_id));
-    match named {
-        Some(h) if !h.trim().is_empty() => h,
-        _ => node_id.to_string(),
+    // A paired tail: the name it reported when it paired.
+    if let Some(h) = db_path.and_then(|p| crate::db::node_label(p, node_id)) {
+        if !h.trim().is_empty() {
+            return h;
+        }
     }
+    // This machine watches itself and never pairs with itself, so it has no `nodes` row. Its name
+    // is the one the Config resolved: `[node] name` if the operator set one, else the hostname.
+    // The node *id* is a database key, not a label — falling back to it is what printed "watchdog".
+    let local = local_node_name();
+    if !local.trim().is_empty() {
+        return local;
+    }
+    node_id.to_string()
 }
 
 /// `HH:MM` in this machine's local time. A bare epoch is precise and unreadable; a person reading an
@@ -790,6 +814,16 @@ mod tests {
         let mut c = change("a", "new", "down");
         c.first_sighting = true;
         assert!(events_from_changes(&[c], "", None).is_empty());
+    }
+
+    /// The bug this guards: alerts printed "🖥 watchdog", the node *id*, because the head has no
+    /// row in `nodes` and nothing had recorded the name the config resolved.
+    #[test]
+    fn a_self_watched_machine_is_named_not_keyed() {
+        remember_node_name("linux-box");
+        let ev = events_from_changes(&[change("a", "up", "down")], "http://d/", None);
+        assert!(ev[0].message.contains("linux-box"), "{}", ev[0].message);
+        assert!(!ev[0].message.contains("watchdog"), "{}", ev[0].message);
     }
 
     #[test]
