@@ -4,7 +4,8 @@
 answered; the ability to test it is not.**
 
 _Update: a client now exists and has been tested. The blocker is the network — every SMP relay answers
-the handshake and then ignores every command sent to it. See [BLOCKED-0.6.3-SIMPLEX.md](BLOCKED-0.6.3-SIMPLEX.md)
+the handshake and then ignores every command sent to it — an inference that turned out to be **wrong**.
+See [SIMPLEX-FINDINGS.md](SIMPLEX-FINDINGS.md) for what was actually happening.
 for the evidence. The reasoning below still stands._
 
 Written before any code, which is what this version's WP1 asked for.

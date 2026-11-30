@@ -87,11 +87,15 @@ relay       the CLI ships a preset list compiled into the binary, and it include
 rotation    smp9 and smp8 published addresses; smp4 and smp16 returned timeoutError, back to
             back on the same machine. The relay that worked in one run failed in the next,
             so the observer now tries each in turn and remembers the one that answered.
-proxy       with a proxy set the CLI defaults relays to 443, which this network mangles
-            (HandshakeFailed Error_EOF). --smp-web-port-servers off forces 5223.
+proxy       through a proxy the CLI uses relays on 443 and that WORKS (address published).
+            Forcing 5223 with --smp-web-port-servers off fails; the flag is deliberately
+            not set. Direct, without a proxy, 5223 is what works.
+profile     each relay attempt needs its own profile: reusing one makes the CLI die on a
+            duplicate protocol_servers row.
 auto-accept confirmed: no contact flag exists; only --auto-accept-files.
 address     /_address <userId> creates and publishes; /_show_address reads it back.
 send        /_send @<chatId> json [{msgContent:{type:"text",text:...}}]
 ```
 
-See `BLOCKED-0.6.3-SIMPLEX.md` for the SOCKS proxy quirk and why a loopback bridge exists.
+See [SIMPLEX-FINDINGS.md](SIMPLEX-FINDINGS.md) for the SOCKS proxy quirk, why a loopback bridge
+exists, and two conclusions that were recorded and later corrected.
