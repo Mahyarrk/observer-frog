@@ -2607,7 +2607,7 @@
       const API_BASE = (window.location.pathname.replace(/\/$/, '') || '');
       // Bump on every shell change. Declared before first use: a `const` referenced above its
       // declaration throws a TDZ error and takes the whole script down (it did).
-      const BUILD = 'of-74';
+      const BUILD = 'of-75';
       // Show the address actually in use, not a baked-in host.
       (function () {
         const el = document.getElementById('brand-url');
@@ -3672,6 +3672,11 @@
             // half by only redrawing when the configuration actually differs.
             if (document.querySelector('.settings-panel[data-panel="notify"]:not([hidden])')) {
               buildRoutes(false);
+              // Separate from buildRoutes on purpose: a chat that messages the bot changes this
+              // card but leaves the sink config identical, so buildRoutes stops at its stamp check
+              // and never reaches its own loadTelegram call. Without this the request only appears
+              // after a reload or a tab switch — which reads as "the pair request never arrived".
+              loadTelegram(false);
             }
             if (typeof loadNodes === 'function') loadNodes();
           }
