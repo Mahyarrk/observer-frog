@@ -239,15 +239,31 @@ impl Manager {
                             }
                         }
                     }
-                    // Resume from the promoted path, so the running bot and the GUI read the same
-                    // database. Without this the process kept the old `-d` and its contacts were
-                    // invisible to the card.
-                    if self.try_existing(&keep, port, sink, name, proxy.as_deref()).is_none() {
-                        last_error =
-                            "the bot published an address but could not be restarted from its profile"
-                                .to_string();
+                    // Relaunch from the promoted path. `resume` cannot be used: it passes no relay,
+                    // and a profile that has not been opened since the move has no bound server, so
+                    // it dies on startup and leaves `self.bot` dead. `Bot::start` names the relay
+                    // that is already recorded in this profile, which is the one that published.
+                    let mut relaunched = match Bot::start(&keep, port, name, proxy.as_deref(), relay) {
+                        Ok(b) => b,
+                        Err(e) => {
+                            last_error = format!("could not relaunch the bot from its profile: {e}");
+                            continue;
+                        }
+                    };
+                    if let Err(e) = relaunched.wait_ready(Duration::from_secs(60)) {
+                        last_error = format!("the bot did not come back up after promotion: {e}");
                         continue;
                     }
+                    self.bot = Some(relaunched);
+                    self.user_id = match self.load_user_id(port) {
+                        Ok(id) => id,
+                        Err(e) => {
+                            last_error = e;
+                            continue;
+                        }
+                    };
+                    self.status.running = true;
+                    self.status.port = port;
                     return Ok(());
                 }
                 Err(e) => {
