@@ -466,6 +466,13 @@ fn cmd_metrics(cfg: &config::Config) -> i32 {
 
 fn cmd_serve(cfg: &config::Config, args: &[String], config_path: Option<PathBuf>) -> i32 {
     let mut cfg = cfg.clone();
+    // First run on a clean machine: put a config on disk so `install` has something to point at.
+    // Serving works without one, but the unit a user installs needs a file, and an operator staring
+    // at an empty directory has no way to know the defaults.
+    let first_config = config_path.clone().unwrap_or_else(config::default_path);
+    if config::write_default_if_absent(&first_config) {
+        println!("wrote a default config to {}", first_config.display());
+    }
     if let Some(b) = flag(args, "--bind") {
         cfg.bind = b.to_string();
     }

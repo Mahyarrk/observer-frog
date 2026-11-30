@@ -220,10 +220,18 @@ pub fn install(cfg: &config::Config, config_path: Option<&Path>) -> i32 {
     };
     let log_path = install_dir().join(format!("{role}.log"));
 
+    // A clean machine has no config. Refusing used to be the answer, with a message telling the
+    // operator to start the binary first — which never wrote one either, so installation was
+    // impossible without copying an example out of the repo. Write it here instead: `install` knows
+    // exactly which path the unit will point at.
     if !config_path.exists() {
-        eprintln!("no config at {}", config_path.display());
-        eprintln!("start the binary once (it writes defaults) or pass --config");
-        return 1;
+        if config::write_default_if_absent(&config_path) {
+            println!("wrote a default config to {}", config_path.display());
+        } else {
+            eprintln!("no config at {} and could not create one", config_path.display());
+            eprintln!("create the directory, or pass --config with a path you can write");
+            return 1;
+        }
     }
     if let Err(e) = fs::create_dir_all(install_dir()) {
         eprintln!("cannot create {}: {e}", install_dir().display());
