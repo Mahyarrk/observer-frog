@@ -2619,7 +2619,7 @@
       const API_BASE = (window.location.pathname.replace(/\/$/, '') || '');
       // Bump on every shell change. Declared before first use: a `const` referenced above its
       // declaration throws a TDZ error and takes the whole script down (it did).
-      const BUILD = 'of-76';
+      const BUILD = 'of-77';
       // Show the address actually in use, not a baked-in host.
       (function () {
         const el = document.getElementById('brand-url');
@@ -3689,6 +3689,10 @@
               // and never reaches its own loadTelegram call. Without this the request only appears
               // after a reload or a tab switch — which reads as "the pair request never arrived".
               loadTelegram(false);
+              // Same defect as Telegram's, same fix: the SimpleX contact list changes without the
+              // sink config changing, so buildRoutes' stamp guard never reaches its own loadSimplex
+              // call, and a request waiting for approval never appears.
+              loadSimplex();
             }
             if (typeof loadNodes === 'function') loadNodes();
           }
