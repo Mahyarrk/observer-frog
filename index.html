@@ -2497,9 +2497,8 @@
               <input type="text" id="proxy-socks" spellcheck="false" placeholder="x.x.x.x:yyyy" disabled />
             </label>
             <p class="settings-hint">
-              Both are required when the box is ticked. Alerts use one each:
-              <strong>ntfy, webhook and Telegram</strong> send through the HTTP proxy;
-              <strong>SimpleX</strong> sends through the SOCKS proxy, because the bot speaks SOCKS5 only.
+              Both are required when the box is ticked. Alerts reach their servers through the
+              HTTP proxy; the SOCKS endpoint is kept for the routes that speak SOCKS only.
             </p>
             <div class="settings-route-actions">
               <button class="settings-btn" id="proxy-save" type="button">Save</button>
@@ -2619,7 +2618,7 @@
       const API_BASE = (window.location.pathname.replace(/\/$/, '') || '');
       // Bump on every shell change. Declared before first use: a `const` referenced above its
       // declaration throws a TDZ error and takes the whole script down (it did).
-      const BUILD = 'of-79';
+      const BUILD = 'of-80';
       // Show the address actually in use, not a baked-in host.
       (function () {
         const el = document.getElementById('brand-url');
@@ -3689,10 +3688,6 @@
               // and never reaches its own loadTelegram call. Without this the request only appears
               // after a reload or a tab switch — which reads as "the pair request never arrived".
               loadTelegram(false);
-              // Same defect as Telegram's, same fix: the SimpleX contact list changes without the
-              // sink config changing, so buildRoutes' stamp guard never reaches its own loadSimplex
-              // call, and a request waiting for approval never appears.
-              loadSimplex();
             }
             if (typeof loadNodes === 'function') loadNodes();
           }
@@ -4161,231 +4156,6 @@
       }
 
 
-      function simplexCard() {
-        return `
-          <div class="settings-subcard" id="route-simplex">
-            <div class="settings-route-head">
-              <span class="settings-head-name">SimpleX</span>
-            </div>
-            <div class="settings-route-body" id="sx-body">
-              <p class="settings-hint">
-                SimpleX needs its own bot: your personal SimpleX client would send as you, share its
-                history with your private chats, and only one program can hold a chat database. This
-                page runs a separate bot, and you approve its connections here — nothing is accepted
-                automatically.
-              </p>
-              <p class="settings-hint" id="sx-proxy-note" hidden></p>
-              <div id="sx-state"></div>
-              <label class="settings-field">
-                <span>Bot display name</span>
-                <input type="text" id="sx-name" spellcheck="false" placeholder="Observer Frog" />
-              </label>
-              <div class="settings-route-actions">
-                <button class="settings-btn" id="sx-create" type="button">Create bot</button>
-                <button class="settings-btn" id="sx-refresh" type="button">Check for requests</button>
-              </div>
-              <p class="settings-note" id="sx-note"></p>
-              <div id="sx-contacts"></div>
-            </div>
-          </div>`;
-      }
-
-      function simplexStateHtml(d) {
-        if (!d.installed) {
-          return '<p class="settings-hint" style="color: var(--down-color);">simplex-chat is not installed on this machine. Install it from the SimpleX releases page, then reload this page.</p>';
-        }
-        const bits = ['<p class="settings-hint">simplex-chat ' + escapeHtml(d.version || '') + (d.running ? ' · bot running' : ' · bot not started') + '</p>'];
-        if (d.address) {
-          bits.push('<label class="settings-field"><span>Bot address — add this once from your phone</span>'
-            + '<input type="text" id="sx-address" readonly spellcheck="false" value="' + escapeHtml(d.address) + '" /></label>'
-            // Tapping the field selects and copies it: the card is rebuilt on every poll, so a
-            // long-press selection would be wiped before it could be copied.
-            + '<div class="settings-route-actions"><button class="settings-btn" id="sx-copy" type="button">Copy address</button></div>'
-            + '<p class="settings-note" id="sx-copy-note"></p>');
-        }
-        return bits.join('');
-      }
-
-      function simplexContactsHtml(d) {
-        const list = Array.isArray(d.contacts) ? d.contacts : [];
-        if (!list.length) {
-          return d.address
-            ? '<p class="settings-hint">No contacts yet. Add the address above from your SimpleX app; the request will appear here to approve.</p>'
-            : '';
-        }
-        return list.map((c) => `
-          <div class="settings-head">
-            <div class="settings-head-meta">
-              <span class="settings-head-name">${escapeHtml(c.name)}</span>
-              <span class="settings-head-url">${c.ready ? 'connected · receives alerts' : 'waiting for your decision'}</span>
-            </div>
-            ${c.ready ? '' : `<button class="settings-btn" type="button" data-sx-accept="${c.id}">Approve</button>`}
-          </div>`).join('');
-      }
-
-      async function loadSimplex() {
-        const stateBox = document.getElementById('sx-state');
-        const contactsBox = document.getElementById('sx-contacts');
-        const note = document.getElementById('sx-note');
-        if (!stateBox) return;
-        let d = {};
-        try {
-          d = await (await fetch(endpointFor('/api/simplex'), { cache: 'no-store' })).json();
-        } catch (e) {
-          stateBox.innerHTML = '<p class="settings-hint" style="color: var(--down-color);">Could not read the SimpleX state.</p>';
-          return;
-        }
-        // Redrawing identical markup every poll is what wiped the operator's text selection mid-copy.
-        // Compare first, and only rebuild what changed.
-        const stateHtml = simplexStateHtml(d);
-        if (stateBox.dataset.html !== stateHtml) {
-          stateBox.dataset.html = stateHtml;
-          stateBox.innerHTML = stateHtml;
-        }
-        if (contactsBox) {
-          const contactsHtml = simplexContactsHtml(d);
-          if (contactsBox.dataset.html !== contactsHtml) {
-            contactsBox.dataset.html = contactsHtml;
-            contactsBox.innerHTML = contactsHtml;
-          }
-        }
-        // Delegated: the button is inside markup that gets rebuilt, so a direct listener would be
-        // lost the first time the card redraws.
-        if (!stateBox.dataset.copyWired) {
-          stateBox.dataset.copyWired = '1';
-          stateBox.addEventListener('click', async (ev) => {
-            const btn = ev.target.closest('#sx-copy');
-            const field = document.getElementById('sx-address');
-            if (!btn && !(ev.target === field)) return;
-            const text = field ? field.value : '';
-            if (!text) return;
-            const say = (m) => {
-              const n = document.getElementById('sx-copy-note');
-              if (n) n.textContent = m;
-            };
-            try {
-              // The clipboard API needs a secure context and a user gesture; both hold here, since
-              // the dashboard is served over TLS.
-              await navigator.clipboard.writeText(text);
-              say('Address copied.');
-            } catch (_) {
-              // Older or non-secure contexts: select it so the native copy affordance works.
-              if (field) { field.focus(); field.select(); }
-              say('Press and hold to copy.');
-            }
-          });
-        }
-
-        // One button, two jobs: it deletes when a bot exists and creates when none does.
-        const btn = document.getElementById('sx-create');
-        if (btn) {
-          const exists = !!d.configured;
-          btn.dataset.has = exists ? '1' : '0';
-          if (btn.dataset.armed !== '1') btn.textContent = exists ? 'Delete bot' : 'Create bot';
-        }
-        // Explain the proxy bridge where it matters, not in a manual.
-        const proxyNote = document.getElementById('sx-proxy-note');
-        if (proxyNote) {
-          proxyNote.hidden = !d.shim;
-          proxyNote.textContent = d.shim
-            ? 'SimpleX is going out through the proxy you set above, via a local bridge on '
-              + d.shim + '. SimpleX cannot talk to a proxy that asks for no password, so the bridge '
-              + 'answers that handshake and forwards to yours. It listens on this machine only.'
-            : '';
-        }
-        if (note && d.error) note.textContent = d.error;
-      }
-
-      function wireSimplex() {
-        const note = (m, bad) => {
-          const el = document.getElementById('sx-note');
-          if (!el) return;
-          el.textContent = m || '';
-          el.style.color = bad ? 'var(--down-color)' : '';
-        };
-        const create = document.getElementById('sx-create');
-        const hasBot = () => create && create.dataset.has === '1';
-        if (create) {
-          create.addEventListener('click', async () => {
-            if (hasBot()) {
-              // Deleting throws away a published identity, so it takes two presses.
-              if (create.dataset.armed !== '1') {
-                create.dataset.armed = '1';
-                create.textContent = 'Press again to delete';
-                note('This deletes the bot and its address. The link stops working.', true);
-                setTimeout(() => {
-                  create.dataset.armed = '0';
-                  create.textContent = 'Delete bot';
-                }, 4000);
-                return;
-              }
-              create.disabled = true;
-              note('Deleting the bot…');
-              try {
-                const r = await fetch(endpointFor('/api/simplex/remove'), {
-                  method: 'POST', headers: { 'Content-Type': 'application/json' },
-                  body: JSON.stringify({}),
-                });
-                const d = await r.json().catch(() => ({}));
-                note(d.ok ? 'Bot deleted. Create a new one when you are ready.' : (d.error || 'Could not delete it.'), !d.ok);
-                await loadSimplex();
-              } catch (e) { note('Could not reach the service.', true); }
-              finally { create.disabled = false; }
-              return;
-            }
-            create.disabled = true;
-            note('Creating the bot and publishing its address — this can take a minute…');
-            try {
-              const r = await fetch(endpointFor('/api/simplex/create'), {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({}),
-              });
-              const d = await r.json();
-              note(d.ok ? 'Bot created. Add the address above from your phone.' : (d.error || 'Could not create the bot.'), !d.ok);
-              await loadSimplex();
-            } catch (e) {
-              note('Could not reach the service.', true);
-            } finally {
-              create.disabled = false;
-            }
-          });
-        }
-        const refresh = document.getElementById('sx-refresh');
-        if (refresh) {
-          refresh.addEventListener('click', async () => {
-            refresh.disabled = true;
-            try {
-              const r = await fetch(endpointFor('/api/simplex/contacts'), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
-              const d = await r.json();
-              note(d.ok ? 'Checked.' : (d.error || 'Could not check.'), !d.ok);
-              await loadSimplex();
-            } catch (e) {
-              note('Could not reach the service.', true);
-            } finally {
-              refresh.disabled = false;
-            }
-          });
-        }
-        document.querySelectorAll('[data-sx-accept]').forEach((b) => {
-          b.addEventListener('click', async () => {
-            b.disabled = true;
-            try {
-              const r = await fetch(endpointFor('/api/simplex/accept'), {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ request_id: Number(b.getAttribute('data-sx-accept')) }),
-              });
-              const d = await r.json();
-              note(d.ok ? 'Approved.' : (d.error || 'Could not approve.'), !d.ok);
-              await loadSimplex();
-            } catch (e) {
-              note('Could not reach the service.', true);
-            }
-          });
-        });
-      }
-
       function wireTelegram() {
         const note = (m, bad) => {
           const el = document.getElementById('tg-note');
@@ -4504,7 +4274,7 @@
             ? ('Connected to @' + d.bot + '. Message it from Telegram and the chat will appear below.')
             : '';
         }
-        // Same rule as the SimpleX card: an unchanged rebuild would wipe a selection mid-copy.
+        // An unchanged rebuild would wipe a selection mid-copy.
         const chatsHtml = telegramChatsHtml(d);
         if (box.dataset.html !== chatsHtml) {
           box.dataset.html = chatsHtml;
@@ -4685,16 +4455,11 @@
         host.dataset.stamp = stamp;
         host.innerHTML = ROUTES.map((r) => routeCard(r, sinks.find((s) => s.kind === r.kind))).join('')
           + telegramCard()
-          + simplexCard();
         notifyBuilt = true;
         for (const route of ROUTES) wireRoute(route);
         // The telegram card fetches its own state: the token is not in the settings payload, and
         // the chat list changes while the page is open (someone messages the bot).
         loadTelegram(true);
-        // SimpleX likewise owns its own state: a bot process and its contacts live outside the
-        // settings file.
-        loadSimplex();
-        wireSimplex();
         if (pendingNote) {
           const el = document.getElementById('route-' + pendingNote.kind + '-note');
           if (el) el.textContent = pendingNote.text;

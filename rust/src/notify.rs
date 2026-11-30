@@ -623,9 +623,6 @@ pub struct Notifier {
     /// this process keeps running: a token pasted a minute ago must work on the next alert, and a
     /// chat approved a minute ago must receive it.
     pub db_path: Option<std::path::PathBuf>,
-    /// The SimpleX route, when one is configured. Shared because a bot is a process and a socket,
-    /// not a value: the GUI starts it once and every delivery reuses it.
-    pub simplex: Option<std::sync::Arc<std::sync::Mutex<crate::simplex_route::Manager>>>,
 }
 
 impl Notifier {
@@ -638,17 +635,7 @@ impl Notifier {
             limiter: RateLimiter::default(),
             failures: Vec::new(),
             db_path: None,
-            simplex: None,
         }
-    }
-
-    /// Attach the SimpleX route, so a `simplex` sink has somewhere to send.
-    pub fn with_simplex(
-        mut self,
-        mgr: std::sync::Arc<std::sync::Mutex<crate::simplex_route::Manager>>,
-    ) -> Self {
-        self.simplex = Some(mgr);
-        self
     }
 
     /// Point this notifier at the database that holds the Telegram credential.
@@ -698,33 +685,19 @@ impl Notifier {
         delivered
     }
 
-    /// True when a bot is up, so a contact can actually be messaged.
-    fn simplex_running(&self) -> bool {
-        match &self.simplex {
-            Some(m) => m.lock().map(|g| g.status.running).unwrap_or(false),
-            None => false,
-        }
-    }
-
     fn deliver(&mut self, event: &Event) -> bool {
         let mut sent = false;
         // Clone what we need so the borrow of self.sinks does not outlive the failure push.
         let mut sinks = self.sinks.clone();
         let topics = self.topics.clone();
-        // Telegram is configured in the database (token + approved chats), so it must be delivered
-        // even when the config file has no telegram block. That mismatch silently dropped every
-        // alert for an approved chat that the GUI had just shown as receiving them.
-        // Telegram and SimpleX keep their identity outside the config file — a token and chats in
-        // the database, a bot profile and contacts on disk. Iterating config sinks alone therefore
-        // meant an approved chat or contact received nothing while the GUI reported it as active.
+        // Telegram keeps its identity outside the config file — a token and chats in the database —
+        // so it must be delivered even when no telegram block exists. Iterating config sinks alone
+        // silently dropped every alert for an approved chat the GUI showed as active.
         if let Some(path) = &self.db_path {
             if !sinks.iter().any(|s| s.kind == "telegram")
                 && crate::telegram::token(path).is_some()
             {
                 sinks.push(stand_in("telegram", &sinks));
-            }
-            if !sinks.iter().any(|s| s.kind == "simplex") && self.simplex_running() {
-                sinks.push(stand_in("simplex", &sinks));
             }
         }
         for sink in &sinks {
@@ -773,27 +746,6 @@ impl Notifier {
                             self.failures.push(format!("telegram {chat}: {info}"));
                             eprintln!("telegram publish to {chat} failed: {info}");
                         }
-                    }
-                }
-            } else if sink.kind == "simplex" {
-                let Some(mgr) = &self.simplex else {
-                    self.failures.push("simplex: the route has not started".into());
-                    eprintln!("simplex skipped: no bot running (for {})", event.title);
-                    continue;
-                };
-                match mgr.lock() {
-                    Ok(mut m) => match m.publish(sink, event) {
-                        Ok(_) => {
-                            sent = true;
-                            eprintln!("simplex sent: {}", event.title);
-                        }
-                        Err(info) => {
-                            self.failures.push(format!("simplex: {info}"));
-                            eprintln!("simplex publish failed: {info}");
-                        }
-                    },
-                    Err(_) => {
-                        self.failures.push("simplex: the route is in a bad state".into());
                     }
                 }
             } else if sink.kind == "webhook" {
@@ -1071,7 +1023,7 @@ mod webhook_tests {
         let s = Sink { use_proxy: true, http_proxy: "192.0.2.10:8080".into(), ..Default::default() };
         assert_eq!(s.proxy_endpoint(), Some("192.0.2.10:8080"));
 
-        // Ticked with only a SOCKS endpoint — the SimpleX shape.
+        // Ticked with only a SOCKS endpoint.
         let s = Sink { use_proxy: true, socks_proxy: "192.0.2.10:1080".into(), ..Default::default() };
         assert_eq!(s.proxy_endpoint(), Some("192.0.2.10:1080"));
 
