@@ -219,7 +219,14 @@ impl Manager {
                     self.status.last_error = None;
                     // Keep this profile as the working one and clear the failed attempts, so a
                     // restart reuses a profile that is known to work.
+                    //
+                    // The bot must be stopped before its directory moves, and restarted afterwards
+                    // from the promoted path. Leaving it running on `try-<relay>/` meant it held its
+                    // contacts and queue state in a directory that was then deleted, while the GUI
+                    // read `bot/` — so a contact request arrived, was written nowhere durable, and
+                    // never appeared for approval.
                     let keep = self.data_dir.join("bot");
+                    self.stop_bot();
                     let _ = std::fs::remove_dir_all(&keep);
                     let _ = std::fs::rename(&attempt_dir, &keep);
                     if let Ok(entries) = std::fs::read_dir(&self.data_dir) {
@@ -231,6 +238,15 @@ impl Manager {
                                 let _ = std::fs::remove_dir_all(&p);
                             }
                         }
+                    }
+                    // Resume from the promoted path, so the running bot and the GUI read the same
+                    // database. Without this the process kept the old `-d` and its contacts were
+                    // invisible to the card.
+                    if self.try_existing(&keep, port, sink, name, proxy.as_deref()).is_none() {
+                        last_error =
+                            "the bot published an address but could not be restarted from its profile"
+                                .to_string();
+                        continue;
                     }
                     return Ok(());
                 }
