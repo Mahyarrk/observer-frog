@@ -118,6 +118,18 @@ impl Manager {
             return Err(msg);
         }
 
+        // A bot left running from an earlier session holds the port, and then every relay attempt
+        // fails for a reason that has nothing to do with relays. Say so plainly.
+        if std::net::TcpListener::bind(("127.0.0.1", self.port(sink))).is_err() {
+            let msg = format!(
+                "port {} is already in use — another simplex-chat is running.\
+                 Stop it, or set a different simplex_port in Settings.",
+                self.port(sink)
+            );
+            self.status.last_error = Some(msg.clone());
+            return Err(msg);
+        }
+
         self.stop_shim();
         let proxy = self.start_shim_if_needed(sink)?;
 
