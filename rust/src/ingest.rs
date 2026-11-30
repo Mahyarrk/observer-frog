@@ -425,6 +425,7 @@ mod tests {
                 token_env: "OF_NTFY_TOKEN".into(), use_proxy: false,
                 socks_proxy: String::new(), http_proxy: String::new(),
                 simplex_name: String::new(), simplex_address: String::new(), simplex_port: 0,
+                simplex_relays: String::new(),
             },
             crate::config::Sink {
                 kind: "webhook".into(), enabled: false,
@@ -433,6 +434,7 @@ mod tests {
                 token_env: String::new(), use_proxy: true,
                 socks_proxy: String::new(), http_proxy: String::new(),
                 simplex_name: String::new(), simplex_address: String::new(), simplex_port: 0,
+                simplex_relays: String::new(),
             },
         ];
         let v = alerts_for(&cfg);
