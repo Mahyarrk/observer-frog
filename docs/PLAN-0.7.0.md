@@ -143,6 +143,59 @@ Settled from the first draft's open list, so implementation has nothing left to 
     loses notifications they never turned off. The `410` is the only thing that deletes a subscription
     on the server's own initiative.
 
+## The platform difference that shapes the code
+
+| | iOS 16.4+ | Android (Chrome) |
+|---|---|---|
+| Push in a browser tab | **never** | works, less reliably |
+| Requires Home Screen install | **yes** | no, but recommended |
+| Install affordance API | none exists | `beforeinstallprompt` |
+| Permission prompt | must follow a user gesture | same |
+| Subscription lifetime | rotates on reinstall | rotates more often |
+| Cert wildcard trust | a leaf from the local CA works | same, with the CA installed on the device |
+
+So the install view has two shapes, chosen by what the browser reports, and only one of them has a
+button.
+
+**Both devices exist, so both gates are real.** The operator has an iPhone and an Android to test with,
+which means "shipped" can mean what it says. No iOS-only fallback is needed, and the earlier plan's
+worry that the Android gate might be unmeetable is retired.
+
+**Both are reached at an IP address, which matters for certificates.** The dashboard is served at
+`https://192.0.2.1:8770` — an IP, not a DNS name — so the leaf must carry that IP in its SANs and
+the device must trust the CA that signed it. The head's current certificate already lists
+`192.0.2.1`, `192.0.2.11`, `198.51.100.1`, `127.0.0.1`, `localhost`, `my-watchdog-topic` and
+`observer-frog`, issued by `Hermes Root CA` and valid to Nov 2027. The iPhone already trusts that root.
+**Android will need the same root installed**, and that is a documented step in WP9 rather than a
+discovery on the day of testing — Web Push refuses to subscribe without a trusted certificate, and the
+failure it shows is indistinguishable from a broken key.
+
+## Work packages
+
+| | Package | Depends on |
+|---|---|---|
+| **0** | Take delivery off the poll thread | — |
+| **0b** | Notification messages name devices by their dashboard name | — |
+| **1** | The crypto: VAPID JWT, `aes128gcm`, and the backend `ece` does not ship | — |
+| **2** | The `push_subscriptions` table and its lifecycle | — |
+| **3** | Subscribe, unsubscribe, list — and the route test that actually looks | 2 |
+| **4** | The send path: push as one more sink | 0, 1, 3 |
+| **5** | The service worker listeners | 4 |
+| **6** | Settings → Notifications → Push | 5 |
+| **7** | The install view, two shapes | 5 |
+| **8** | Settings → Backup: export and import | 1 |
+| **9** | Documentation | 6, 7, 8 |
+
+WP0 and WP4 were one package until reading `runtime.rs` showed the fix stands alone. It is numbered 0
+rather than 4a because it ships first, on its own commit, before a single line of push code.
+
+WP0b is the name defect above. It ships independently of everything, before push, because a phone is
+where a wrong device name is least forgivable.
+
+WP8 depends on WP1 only for the VAPID key's path, so a backup taken before push exists is still
+correct — it simply has one fewer member to carry. That ordering matters: an operator can take a
+backup *before* enabling push and after, and both restore.
+
 ### WP0: take delivery off the poll thread
 
 This is a **pre-existing defect**, not push work, and it is why it goes first.
@@ -203,59 +256,6 @@ push is where these messages become notifications on a phone rather than lines i
 
 Note the second-order effect: `Change` carries `node_id`, not a name, and `events_from_changes`
 already takes `db_path`. So this needs no schema change and no plumbing — the helper is in scope.
-
-## The platform difference that shapes the code
-
-| | iOS 16.4+ | Android (Chrome) |
-|---|---|---|
-| Push in a browser tab | **never** | works, less reliably |
-| Requires Home Screen install | **yes** | no, but recommended |
-| Install affordance API | none exists | `beforeinstallprompt` |
-| Permission prompt | must follow a user gesture | same |
-| Subscription lifetime | rotates on reinstall | rotates more often |
-| Cert wildcard trust | a leaf from the local CA works | same, with the CA installed on the device |
-
-So the install view has two shapes, chosen by what the browser reports, and only one of them has a
-button.
-
-**Both devices exist, so both gates are real.** The operator has an iPhone and an Android to test with,
-which means "shipped" can mean what it says. No iOS-only fallback is needed, and the earlier plan's
-worry that the Android gate might be unmeetable is retired.
-
-**Both are reached at an IP address, which matters for certificates.** The dashboard is served at
-`https://192.0.2.1:8770` — an IP, not a DNS name — so the leaf must carry that IP in its SANs and
-the device must trust the CA that signed it. The head's current certificate already lists
-`192.0.2.1`, `192.0.2.11`, `198.51.100.1`, `127.0.0.1`, `localhost`, `my-watchdog-topic` and
-`observer-frog`, issued by `Hermes Root CA` and valid to Nov 2027. The iPhone already trusts that root.
-**Android will need the same root installed**, and that is a documented step in WP9 rather than a
-discovery on the day of testing — Web Push refuses to subscribe without a trusted certificate, and the
-failure it shows is indistinguishable from a broken key.
-
-## Work packages
-
-| | Package | Depends on |
-|---|---|---|
-| **0** | Take delivery off the poll thread | — |
-| **0b** | Notification messages name devices by their dashboard name | — |
-| **1** | The crypto: VAPID JWT, `aes128gcm`, and the backend `ece` does not ship | — |
-| **2** | The `push_subscriptions` table and its lifecycle | — |
-| **3** | Subscribe, unsubscribe, list — and the route test that actually looks | 2 |
-| **4** | The send path: push as one more sink | 0, 1, 3 |
-| **5** | The service worker listeners | 4 |
-| **6** | Settings → Notifications → Push | 5 |
-| **7** | The install view, two shapes | 5 |
-| **8** | Settings → Backup: export and import | 1 |
-| **9** | Documentation | 6, 7, 8 |
-
-WP0 and WP4 were one package until reading `runtime.rs` showed the fix stands alone. It is numbered 0
-rather than 4a because it ships first, on its own commit, before a single line of push code.
-
-WP0b is the name defect above. It ships independently of everything, before push, because a phone is
-where a wrong device name is least forgivable.
-
-WP8 depends on WP1 only for the VAPID key's path, so a backup taken before push exists is still
-correct — it simply has one fewer member to carry. That ordering matters: an operator can take a
-backup *before* enabling push and after, and both restore.
 
 ### WP1: the crypto, isolated
 
