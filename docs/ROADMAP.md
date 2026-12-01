@@ -156,6 +156,12 @@ That document opens with fourteen rules that every channel must satisfy — the 
 meets. The point of the next two versions is that they arrive without teaching the codebase a second
 way to notify.
 
+**0.7.0 now has a detailed plan: [PLAN-0.7.0.md](PLAN-0.7.0.md)** — eight work packages, and the
+three decisions that were open above are settled there: `ece` (features off) plus `p256` rather than
+the async `web-push` crate; the VAPID key as a 0600 file beside the database, following the
+precedent `tls-key.pem` already set; and push sitting *beside* ntfy because a head that is down sends
+no push.
+
 A fourth machine is not scheduled: three tails share one head today and nothing in the code counts
 machines.
 
@@ -271,10 +277,12 @@ Recorded here so a later version answers them deliberately:
    trivial service definition (Task Scheduler is not systemd) and it is gated on a machine actually
    existing to test against. It does not delay 0.7.0.
 2. **Graph granularity.** Per-service first, or per-node first.
-3. **Push client.** Whether to depend on a web-push crate or implement VAPID and payload encryption
-   in-tree. The encryption is nontrivial; the dependency is small. Settle this first in 0.7.0.
-4. **The VAPID key pair.** Push needs one, and it is the only generated secret this project owns.
-   Where it lives, how it is backed up, and whether it ever rotates is the first decision of 0.7.0.
+3. ~~**Push client.**~~ **Settled in 0.7.0.** The `web-push` crate is async and pins `hyper` 0.14;
+   this program has no runtime and would be adopting one for a single feature. `ece` with
+   `default-features = false` plus `p256` keeps the static musl build honest.
+4. ~~**The VAPID key pair.**~~ **Settled in 0.7.0.** A file beside the database, mode 0600, generated
+   on first push use, restorable, never rotated automatically because rotation kills every existing
+   subscription.
 
 Settled during review: no pairing verification code, because the head's approval already proves what
 a code would; the login view replaces the shell rather than covering it, so an authenticated view
