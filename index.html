@@ -2722,7 +2722,7 @@
       const API_BASE = (window.location.pathname.replace(/\/$/, '') || '');
       // Bump on every shell change. Declared before first use: a `const` referenced above its
       // declaration throws a TDZ error and takes the whole script down (it did).
-      const BUILD = 'of-92';
+      const BUILD = 'of-93';
       // Show the address actually in use, not a baked-in host.
       (function () {
         const el = document.getElementById('brand-url');
@@ -5798,13 +5798,24 @@
           switchSettingsTab(b.dataset.subtab);
           // Built on arrival rather than at boot: a tail has nothing to build, and the route cards
           // need the current config, which the poll refreshes.
-          if (b.dataset.subtab === 'notify') buildRoutes(true);
-        if (b.dataset.subtab === 'proxy') loadProxy(true);
+          // Every card that needs server data is loaded when its tab is opened. `loadPush` was
+          // missing here for several builds, so the push card only ever updated after a click —
+          // which looked like "the app thinks I am not subscribed".
+          if (b.dataset.subtab === 'notify') { buildRoutes(true); loadPush(true); }
+          if (b.dataset.subtab === 'proxy') loadProxy(true);
+          if (b.dataset.subtab === 'backup') backupInit();
         });
       });
       try {
         const saved = localStorage.getItem('of-settings-subtab');
-        if (saved) switchSettingsTab(saved);
+        if (saved) {
+          switchSettingsTab(saved);
+          // Restoring the panel without its data left the push card showing static markup on
+          // every reopen — the panel was right, the contents were never fetched.
+          if (saved === 'notify') { buildRoutes(true); loadPush(true); }
+          if (saved === 'proxy') loadProxy(true);
+          if (saved === 'backup') backupInit();
+        }
       } catch (_) {}
 
       // Wired once, not per tab visit, so a second visit does not stack listeners.
