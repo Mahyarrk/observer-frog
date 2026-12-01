@@ -2722,7 +2722,7 @@
       const API_BASE = (window.location.pathname.replace(/\/$/, '') || '');
       // Bump on every shell change. Declared before first use: a `const` referenced above its
       // declaration throws a TDZ error and takes the whole script down (it did).
-      const BUILD = 'of-84';
+      const BUILD = 'of-85';
       // Show the address actually in use, not a baked-in host.
       (function () {
         const el = document.getElementById('brand-url');
@@ -4511,6 +4511,10 @@
           let d = {};
           try { d = text ? JSON.parse(text) : {}; } catch (_) { d = { error: text.slice(0, 120) }; }
           if (!r.ok && d.ok === undefined) d.ok = false;
+          // Carry the status so a caller can tell "signed out" from "no data". A 401 that looks
+          // like an empty answer is how a stale session was reported as a missing push key.
+          d.__status = r.status;
+          if (r.status === 401) d.needs_login = true;
           return d;
         } catch (e) {
           return { ok: false, error: String(e && e.message ? e.message : e) };
@@ -4549,6 +4553,7 @@
         const iosSteps = document.getElementById('push-ios-steps');
         const actions = document.getElementById('push-actions');
         const devices = document.getElementById('push-devices');
+        const btn = document.getElementById('push-subscribe');
 
         // A tail does not serve this feature. Say so and stop; the card stays visible.
         const serveBox = document.getElementById('set-serve');
@@ -4562,7 +4567,14 @@
 
         const res = await api('/api/push/subscriptions');
         if (!res || !res.ok) {
-          note.textContent = 'Push is unavailable: ' + ((res && res.error) || 'no answer from this node');
+          if (res && res.needs_login) {
+            // The session expired. Saying "unavailable" here sent the operator looking at the
+            // server when the answer was "sign in again".
+            note.textContent = 'Your session has expired. Reload the page, sign in, then come back.';
+            if (btn) btn.disabled = true;
+          } else {
+            note.textContent = 'Push is unavailable: ' + ((res && res.error) || 'no answer from this node');
+          }
           return;
         }
         const list = res.items || [];
@@ -4572,7 +4584,11 @@
           note.textContent = 'Push needs HTTPS. This page is served over plain HTTP, so a subscription ' +
             'cannot be created. Install a certificate under Access.';
         } else if (!pushState.publicKey) {
-          note.textContent = 'No push key yet. Enabling notifications creates one.';
+          // Say *why*, when the server knows. A bare "no key" reads as a browser problem and sends
+          // the operator looking in the wrong place.
+          note.textContent = res.key_error
+            ? 'The head could not create a push key: ' + res.key_error
+            : 'No push key yet. Enabling notifications creates one.';
         } else {
           note.textContent = '';
         }
@@ -4583,7 +4599,6 @@
 
         const reg = await navigator.serviceWorker.getRegistration();
         const existing = reg ? await reg.pushManager.getSubscription() : null;
-        const btn = document.getElementById('push-subscribe');
         if (btn) btn.textContent = existing ? 'Disable notifications' : 'Enable notifications';
 
         if (!list.length) {
@@ -4614,7 +4629,18 @@
         const localNote = document.getElementById('push-note-local');
         localNote.textContent = '';
         if (!pushState.publicKey) {
-          localNote.textContent = 'No push key available from this node.';
+          // Re-fetch so the reason is current, then say it. The old message named a fact ("no key")
+          // without its cause, which is what made this look like a browser fault.
+          const again = await api('/api/push/subscriptions');
+          if (again && again.needs_login) {
+            localNote.textContent = 'Your session has expired. Reload the page and sign in again.';
+          } else if (again && again.key_error) {
+            localNote.textContent = 'The head could not create a push key: ' + again.key_error;
+          } else if (again && !again.ok) {
+            localNote.textContent = 'Could not reach the head: ' + ((again && again.error) || 'no answer');
+          } else {
+            localNote.textContent = 'This head has not generated a push key yet. Reload the page and try again.';
+          }
           return;
         }
         const reg = await navigator.serviceWorker.getRegistration();
