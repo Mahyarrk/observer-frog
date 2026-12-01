@@ -8,7 +8,7 @@ use rusqlite::{Connection, OpenFlags};
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-pub const SCHEMA_VERSION: i64 = 11;
+pub const SCHEMA_VERSION: i64 = 12;
 pub const RAW_RETENTION_S: i64 = 86_400; // 24 h of per-check rows
 pub const ROLLUP_RETENTION_S: i64 = 2_592_000; // 30 days of hourly counters
 
@@ -108,6 +108,17 @@ CREATE TABLE IF NOT EXISTS ignored (
 
 -- v3: a tail registers itself, so the head can name it, know how often it reports, and decide
 -- when its silence means trouble. Without this there is nowhere to keep a node's interval.
+CREATE TABLE IF NOT EXISTS push_subscriptions (
+    endpoint_hash TEXT PRIMARY KEY,
+    endpoint      TEXT NOT NULL,
+    p256dh        TEXT NOT NULL,
+    auth          TEXT NOT NULL,
+    node_id       TEXT NOT NULL DEFAULT '',
+    user_agent    TEXT NOT NULL DEFAULT '',
+    created_ts    INTEGER NOT NULL DEFAULT 0,
+    last_delivered_ts INTEGER NOT NULL DEFAULT 0
+);
+
 CREATE TABLE IF NOT EXISTS nodes (
     node_id       TEXT    PRIMARY KEY,  -- every node this process has heard from
     name          TEXT    NOT NULL DEFAULT '',
@@ -157,6 +168,123 @@ pub fn forget_other_nodes(db_path: &Path, keep_node_id: &str) -> Result<usize, S
 
 /// The name a person recognises for a node: the display name if the operator set one, else the
 /// hostname the machine reported, else the id. An alert that says `watchdog` reads as a typo.
+/// A consistent copy of the database, without stopping the process.
+///
+/// `VACUUM INTO` is the only way to snapshot a database that is being written to: a plain `cp` can
+/// catch a half-applied transaction and a WAL that has not been checkpointed.
+pub fn vacuum_into(src: &Path, dest: &Path) -> Result<(), String> {
+    let conn = connect(src).map_err(|e| e.to_string())?;
+    conn.execute("VACUUM INTO ?1", [dest.to_string_lossy().to_string()])
+        .map_err(|e| format!("VACUUM INTO {}: {e}", dest.display()))?;
+    Ok(())
+}
+
+/// The schema version recorded inside a database file, without migrating it.
+pub fn version_of(path: &Path) -> Result<i64, String> {
+    let conn = connect(path).map_err(|e| e.to_string())?;
+    conn.query_row("SELECT version FROM schema_version LIMIT 1", [], |r| r.get(0))
+        .map_err(|e| format!("cannot read the schema version of {}: {e}", path.display()))
+}
+
+/// A stored push subscription.
+#[derive(Debug, Clone)]
+pub struct PushSub {
+    pub endpoint_hash: String,
+    pub endpoint: String,
+    pub p256dh: String,
+    pub auth: String,
+    pub node_id: String,
+    pub user_agent: String,
+    pub created_ts: i64,
+    pub last_delivered_ts: i64,
+}
+
+/// The digest that identifies a subscription row.
+///
+/// The endpoint is a capability URL; hashing it keeps a credential out of an indexed column and out
+/// of anything that prints a primary key.
+pub fn endpoint_hash(endpoint: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let mut h = Sha256::new();
+    h.update(endpoint.as_bytes());
+    let out = h.finalize();
+    let mut s = String::with_capacity(out.len() * 2);
+    for b in out.iter() {
+        s.push_str(&format!("{b:02x}"));
+    }
+    s
+}
+
+/// Store or refresh a subscription. Re-subscribing the same device is an update, not a duplicate.
+pub fn push_upsert(path: &Path, sub: &PushSub) -> rusqlite::Result<()> {
+    let conn = connect(path)?;
+    conn.execute(
+        "INSERT INTO push_subscriptions \
+         (endpoint_hash, endpoint, p256dh, auth, node_id, user_agent, created_ts, last_delivered_ts) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8) \
+         ON CONFLICT(endpoint_hash) DO UPDATE SET \
+            endpoint = excluded.endpoint, \
+            p256dh   = excluded.p256dh, \
+            auth     = excluded.auth, \
+            node_id  = excluded.node_id, \
+            user_agent = excluded.user_agent",
+        rusqlite::params![
+            sub.endpoint_hash,
+            sub.endpoint,
+            sub.p256dh,
+            sub.auth,
+            sub.node_id,
+            sub.user_agent,
+            sub.created_ts,
+            sub.last_delivered_ts,
+        ],
+    )?;
+    Ok(())
+}
+
+/// Every subscription, oldest first, so the list in the UI is stable.
+pub fn push_list(path: &Path) -> rusqlite::Result<Vec<PushSub>> {
+    let conn = connect(path)?;
+    let mut stmt = conn.prepare(
+        "SELECT endpoint_hash, endpoint, p256dh, auth, node_id, user_agent, created_ts, last_delivered_ts \
+         FROM push_subscriptions ORDER BY created_ts ASC, endpoint_hash ASC",
+    )?;
+    let rows = stmt.query_map([], |r| {
+        Ok(PushSub {
+            endpoint_hash: r.get(0)?,
+            endpoint: r.get(1)?,
+            p256dh: r.get(2)?,
+            auth: r.get(3)?,
+            node_id: r.get(4)?,
+            user_agent: r.get(5)?,
+            created_ts: r.get(6)?,
+            last_delivered_ts: r.get(7)?,
+        })
+    })?;
+    rows.collect()
+}
+
+/// Delete by digest. Called when a push service answers `410` or `404`: the endpoint is dead by
+/// definition and retrying it burns the service's patience for nothing.
+pub fn push_delete(path: &Path, endpoint_hash: &str) -> rusqlite::Result<bool> {
+    let conn = connect(path)?;
+    let n = conn.execute(
+        "DELETE FROM push_subscriptions WHERE endpoint_hash = ?1",
+        [endpoint_hash],
+    )?;
+    Ok(n > 0)
+}
+
+/// Record that a subscription accepted a push, so the UI can show a device is still live.
+pub fn push_mark_delivered(path: &Path, endpoint_hash: &str, ts: i64) -> rusqlite::Result<()> {
+    let conn = connect(path)?;
+    conn.execute(
+        "UPDATE push_subscriptions SET last_delivered_ts = ?2 WHERE endpoint_hash = ?1",
+        rusqlite::params![endpoint_hash, ts],
+    )?;
+    Ok(())
+}
+
 pub fn node_label(db_path: &Path, node_id: &str) -> Option<String> {
     let conn = connect(db_path).ok()?;
     let mut stmt = conn
@@ -439,6 +567,32 @@ pub fn init(path: &Path) -> rusqlite::Result<i64> {
                 )?;
                 version = 11;
             }
+            if version < 12 {
+                // Web push subscriptions. One row per device, not per session: a subscription is a
+                // device's standing permission to be told about this install.
+                //
+                // Keyed by the endpoint's SHA-256 rather than the endpoint itself. An endpoint is a
+                // capability URL — whoever holds it can send to that phone — so it does not belong
+                // in an indexed column or in any log line. The full URL is kept because the send
+                // path needs it; the digest is what identifies the row.
+                //
+                // node_id is provenance, not a foreign key: nothing cascades. Removing a machine
+                // must not silently unsubscribe a phone.
+                conn.execute(
+                    "CREATE TABLE IF NOT EXISTS push_subscriptions (
+                        endpoint_hash TEXT PRIMARY KEY,
+                        endpoint      TEXT NOT NULL,
+                        p256dh        TEXT NOT NULL,
+                        auth          TEXT NOT NULL,
+                        node_id       TEXT NOT NULL DEFAULT '',
+                        user_agent    TEXT NOT NULL DEFAULT '',
+                        created_ts    INTEGER NOT NULL DEFAULT 0,
+                        last_delivered_ts INTEGER NOT NULL DEFAULT 0
+                     )",
+                    [],
+                )?;
+                version = 12;
+            }
             conn.execute(
                 "UPDATE schema_version SET version = ?, applied_ts = ?",
                 (version, now()),
@@ -573,6 +727,89 @@ mod tests {
                 .unwrap_or(false);
             assert!(has, "version {v} on disk but {t}.{c} was never added");
         }
+    }
+
+    #[test]
+    fn a_v11_database_gains_the_push_table() {
+        // The ladder must climb, not just exist. A v11 file has no push_subscriptions; opening it
+        // with this binary has to add one and land on the current version.
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("v11.db");
+        {
+            let conn = Connection::open(&db).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE schema_version (version INTEGER PRIMARY KEY, applied_ts INTEGER NOT NULL DEFAULT 0);
+                 INSERT INTO schema_version (version, applied_ts) VALUES (11, 0);
+                 CREATE TABLE nodes (
+                    node_id TEXT NOT NULL PRIMARY KEY, name TEXT NOT NULL DEFAULT '',
+                    reported_name TEXT NOT NULL DEFAULT '', display_name TEXT NOT NULL DEFAULT '',
+                    interval_s INTEGER NOT NULL DEFAULT 30, last_seen_ts INTEGER NOT NULL DEFAULT 0,
+                    metrics_json TEXT NOT NULL DEFAULT '',
+                    token_sha256 TEXT NOT NULL DEFAULT '');
+                 CREATE TABLE service_state (
+                    node_id TEXT NOT NULL, service_id TEXT NOT NULL, name TEXT NOT NULL DEFAULT '',
+                    group_name TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT '',
+                    detail TEXT NOT NULL DEFAULT '', latency_ms INTEGER NOT NULL DEFAULT 0,
+                    timestamp INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (node_id, service_id));",
+            )
+            .unwrap();
+        }
+        let v = init(&db).unwrap();
+        assert_eq!(v, SCHEMA_VERSION, "the ladder must land on the current version");
+
+        let conn = connect(&db).unwrap();
+        let has: bool = conn
+            .query_row(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='push_subscriptions'",
+                [],
+                |_| Ok(true),
+            )
+            .unwrap_or(false);
+        assert!(has, "version {v} on disk but push_subscriptions was never created");
+    }
+
+    #[test]
+    fn a_subscription_upserts_and_deletes_by_digest() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("p.db");
+        init(&db).unwrap();
+
+        let sub = PushSub {
+            endpoint_hash: endpoint_hash("https://push.example/abc"),
+            endpoint: "https://push.example/abc".into(),
+            p256dh: "key".into(),
+            auth: "sec".into(),
+            node_id: "local".into(),
+            user_agent: "UA/1".into(),
+            created_ts: 100,
+            last_delivered_ts: 0,
+        };
+        push_upsert(&db, &sub).unwrap();
+        assert_eq!(push_list(&db).unwrap().len(), 1);
+
+        // Re-subscribing the same endpoint updates rather than duplicating.
+        let mut again = sub.clone();
+        again.p256dh = "key2".into();
+        push_upsert(&db, &again).unwrap();
+        let all = push_list(&db).unwrap();
+        assert_eq!(all.len(), 1, "one row per device, not per subscribe call");
+        assert_eq!(all[0].p256dh, "key2");
+
+        push_mark_delivered(&db, &sub.endpoint_hash, 999).unwrap();
+        assert_eq!(push_list(&db).unwrap()[0].last_delivered_ts, 999);
+
+        assert!(push_delete(&db, &sub.endpoint_hash).unwrap());
+        assert!(push_list(&db).unwrap().is_empty());
+        assert!(!push_delete(&db, &sub.endpoint_hash).unwrap(), "deleting twice is not an error");
+    }
+
+    #[test]
+    fn the_endpoint_digest_is_stable_and_not_the_endpoint() {
+        let a = endpoint_hash("https://push.example/abc");
+        assert_eq!(a, endpoint_hash("https://push.example/abc"));
+        assert_ne!(a, endpoint_hash("https://push.example/abd"));
+        assert_eq!(a.len(), 64, "sha256 as hex");
+        assert!(!a.contains("push.example"), "the capability URL must not survive in the key");
     }
 
     #[test]
