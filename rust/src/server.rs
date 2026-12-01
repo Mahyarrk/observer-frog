@@ -1213,7 +1213,7 @@ fn route(
                     return (404, json_ct, json_bytes(&json!({"ok": false, "error": "this machine is a tail"})), false);
                 }
                 let msg = crate::push::send::Message {
-                    title: "Observer Frog test message",
+                    title: "Observer Frog: test message",
                     body: "If you can read this, push works. Nothing is wrong.",
                     url: &format!(
                         "{}://{}:{}/",
@@ -1222,12 +1222,15 @@ fn route(
                     ),
                     tag: "observer-frog-test",
                 };
+                eprintln!("push test: sending to subscriptions in {:?}", app.cfg.db_path.display());
                 let outcomes = crate::push::send::send_all(
                     &app.cfg.db_path,
                     &msg,
                     crate::notify::PUSH_SUBJECT,
                     std::time::Duration::from_secs(crate::notify::PUSH_TIMEOUT_S),
                 );
+                eprintln!("push test: {} outcome(s): {:?}", outcomes.len(),
+                    outcomes.iter().map(|(_, o)| format!("{o:?}")).collect::<Vec<_>>());
                 return push_test_result(outcomes, json_ct);
             }
 
@@ -1246,7 +1249,7 @@ fn route(
                 })), false);
             }
             let event = crate::notify::Event {
-                title: format!("{}: Observer Frog test message", cfg.node_name),
+                title: format!("Observer Frog: test message from {}", cfg.node_name),
                 head: cfg.node_name.clone(),
                 message: "If you can read this, the route works. Nothing is wrong.".to_string(),
                 priority: crate::notify::PRIORITY_RECOVERY,
