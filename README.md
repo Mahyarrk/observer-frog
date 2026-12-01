@@ -6,8 +6,9 @@ holds the pieces I do not want to babysit, and an Ubuntu server. Checking on the
 from my phone, so I wrote this.
 
 It watches the services you list, records when they go down and come back, keeps 30 days of uptime,
-and serves a PWA you can install on your home screen. One static binary, no runtime, ~5-8 MB
-resident on Linux.
+and serves a PWA you can install on your home screen. Once installed it receives **push
+notifications while the app is closed** — the one thing a dashboard you have to open cannot do.
+One static binary, no runtime, ~5-8 MB resident on Linux.
 
 ## Quick start
 
@@ -50,6 +51,28 @@ Pairing happens in Settings, in the Pairing tab. Scan the LAN, pick the head, an
 out; the head shows it with a tick and a cross, and nothing is trusted until you click. The token
 travels one way and only its digest is stored, so a stolen database hands nobody a working
 credential.
+
+## Notifications that reach you
+
+Routes live in Settings: ntfy, a webhook, Telegram, and push to an installed phone app. Push is the
+one that reaches you away from home — the others are LAN-scoped — so the two are complementary rather
+than alternatives. **Push cannot report the head being down**, because a push is sent by the head;
+keep one of the others on for that.
+
+Push needs HTTPS with a certificate the phone trusts, and on iOS it only works from a Home Screen
+install, never from a Safari tab. Settings → Notifications → Push explains which case your device is
+in, and offers instructions rather than a dead button when it cannot work.
+
+`docs/GUIDE.md` has the install steps for both platforms, the certificate notes, and the fuller
+account of what push can and cannot do.
+
+## Backup and restore
+
+Settings → **Backup** writes one `.tar` holding the config, the database, the TLS pair and the push
+key, and reads one back. It is manual by design: the file contains the password hash, the session
+secret and three private keys, so it is treated as a password — never written on a schedule, never
+sent anywhere. A restore keeps the previous database as `status.db.pre-import` and asks for a
+restart.
 
 ## Adding a service
 

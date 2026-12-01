@@ -25,8 +25,9 @@ dependency, a moving part, or an attack surface needs a reason stronger than "it
 | 0.6.4 | Thirty days of uptime, drawn from `hourly_rollup` |
 | 0.6.5 | SimpleX deleted entirely; routes reduced to ntfy, webhook and Telegram; a new service appears without a reload |
 | 0.6.6 | `install` writes a default config on a clean machine; the example config stopped probing software nobody has; the bind address became a three-way choice |
+| 0.7.0 | Notification delivery moved off the poll thread; alerts name devices the way the dashboard does; web push to an installed phone (VAPID, `aes128gcm`, subscriptions); Settings → Backup |
 
-**0.6.6 is the current release.** 179 tests, one source tree, macOS and two Linux distributions, and
+**0.7.0 is the current release.** 212 tests, one source tree, macOS and two Linux distributions, and
 two published binaries — a Mach-O and a statically linked musl ELF.
 
 ---
@@ -182,7 +183,7 @@ The detailed plan now lives in [PLAN-0.6.2-0.6.5.md](PLAN-0.6.2-0.6.5.md). The v
 | 0.6.4 | Thirty days of uptime, drawn from `hourly_rollup` | **shipped** |
 | 0.6.5 | Cleanup | **shipped — SimpleX removed entirely, the notification routes reduced to ntfy, webhook and Telegram, and a newly added service now appears without a page reload** |
 | 0.6.6 | Install path | **shipped — `install` writes a default config instead of refusing on a clean machine, the example config no longer probes software you may not have, and the dashboard bind address is a three-way choice in Settings** |
-| 0.7.0 | PWA install and web push on **iOS and Android**, plus a backup | **finalised** — plan closed, eleven work packages, implementation not started |
+| 0.7.0 | PWA install and web push on **iOS and Android**, plus a backup | **shipped** — device delivery still to be confirmed on a real iPhone and Android |
 | 0.7.5 | Windows, gated on a machine actually existing | not started |
 
 That document opens with fourteen rules that every channel must satisfy — the contract ntfy already
