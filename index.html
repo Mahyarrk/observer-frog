@@ -4644,15 +4644,24 @@
         const devices = document.getElementById('push-devices');
         const btn = document.getElementById('push-subscribe');
 
-        // A tail does not serve this feature. Say so and stop; the card stays visible.
-        const serveBox = document.getElementById('set-serve');
-        if (serveBox && !serveBox.checked) {
-          note.textContent = 'This machine is a tail. Push belongs to the head, which sends the ' +
-            'alerts. Turn on serving the dashboard to configure it here.';
-          body.hidden = true;
-          return;
-        }
-        body.hidden = false;
+          // The role comes from the SERVER, not from the settings checkbox. That checkbox is filled
+          // by `loadSettings`, which runs on a timer — reading it here, before the first fetch, saw
+          // an unchecked box and reported "this machine is a tail" on the head itself.
+          mark('checking the role');
+          const roleInfo = await api('/api/settings');
+          if (roleInfo && roleInfo.needs_login) return;
+          const isHeadHere = !!(roleInfo && roleInfo.serve === true);
+          body.hidden = false;
+          if (roleInfo && roleInfo.ok === false) {
+            note.textContent = 'Could not read this machine\'s role: ' + (roleInfo.error || 'no answer');
+            return;
+          }
+          if (!isHeadHere) {
+            note.textContent = 'This machine is a tail. Push belongs to the head, which sends the ' +
+              'alerts. Turn on serving the dashboard to configure it here.';
+            body.hidden = true;
+            return;
+          }
 
         mark('fetching');
         const res = await api('/api/push/subscriptions');
