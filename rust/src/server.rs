@@ -23,7 +23,12 @@ pub const MAX_BODY: usize = 8192;      // /api/ignore: a small control message
 pub const REPORT_MAX_BODY: usize = 65536;  // /api/report: a full node report
 /// Hard cap on what the reader will pull off the socket, so a hostile Content-Length cannot
 /// make the process allocate. Slightly above the largest legal body so the route can answer 413.
-const READ_CAP: usize = REPORT_MAX_BODY + 1;
+/// A backup archive includes the database, so it is the largest thing this server accepts. The cap
+/// is generous because a database grows; the import route still refuses anything above it with 413
+/// rather than reading it.
+pub const BACKUP_MAX_BODY: usize = 64 * 1024 * 1024;
+
+const READ_CAP: usize = BACKUP_MAX_BODY;
 
 fn now() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
@@ -912,6 +917,52 @@ fn want_header(line: String) {
 ///
 /// `None` until the key is generated, which happens on first push use. The card shows installation
 /// instructions rather than a dead button in that state.
+/// Turn a fan-out into the answer the test button shows.
+///
+/// Deliberately says what the answer proves: a push service accepting a message is not the same as
+/// a phone displaying it, and a button that claimed "delivered" would be lying about the one thing
+/// the operator is trying to establish.
+fn push_test_result(
+    outcomes: Vec<(String, crate::push::send::Outcome)>,
+    json_ct: String,
+) -> (u16, String, Vec<u8>, bool) {
+    use crate::push::send::Outcome;
+    if outcomes.is_empty() {
+        return (
+            400,
+            json_ct,
+            json_bytes(&json!({
+                "ok": false,
+                "error": "no device is subscribed yet — enable notifications on a phone first",
+            })),
+            false,
+        );
+    }
+    let accepted = outcomes.iter().filter(|(_, o)| matches!(o, Outcome::Accepted)).count();
+    let gone = outcomes.iter().filter(|(_, o)| matches!(o, Outcome::Gone)).count();
+    let failed: Vec<String> = outcomes
+        .iter()
+        .filter_map(|(_, o)| match o {
+            Outcome::Failed(why) => Some(why.clone()),
+            _ => None,
+        })
+        .collect();
+
+    let ok = accepted > 0;
+    (200, json_ct, json_bytes(&json!({
+        "ok": ok,
+        "accepted": accepted,
+        "subscribed": outcomes.len(),
+        "gone": gone,
+        "failures": failed,
+        "detail": if ok {
+            "the push service took the message. It cannot confirm the phone showed it."
+        } else {
+            "no device accepted the message; see failures"
+        },
+    })), false)
+}
+
 fn push_public_key(app: &Arc<App>) -> Option<String> {
     if !app.cfg.serve {
         return None;
@@ -1141,6 +1192,32 @@ fn route(
             let kind = body.get("kind").and_then(|v| v.as_str()).unwrap_or("");
             let cfg = crate::config::load(Some(&crate::settings::target(&app.cfg)))
                 .unwrap_or_else(|_| app.cfg.clone());
+
+            // Push is not a config sink — a subscription is a device, not an address — so it is
+            // answered before the lookup that would find nothing.
+            if kind == "push" {
+                if !app.cfg.serve {
+                    return (404, json_ct, json_bytes(&json!({"ok": false, "error": "this machine is a tail"})), false);
+                }
+                let msg = crate::push::send::Message {
+                    title: "Observer Frog test message",
+                    body: "If you can read this, push works. Nothing is wrong.",
+                    url: &format!(
+                        "{}://{}:{}/",
+                        if app.tls_enabled.load(std::sync::atomic::Ordering::Relaxed) { "https" } else { "http" },
+                        cfg.bind, cfg.port
+                    ),
+                    tag: "observer-frog-test",
+                };
+                let outcomes = crate::push::send::send_all(
+                    &app.cfg.db_path,
+                    &msg,
+                    crate::notify::PUSH_SUBJECT,
+                    std::time::Duration::from_secs(crate::notify::PUSH_TIMEOUT_S),
+                );
+                return push_test_result(outcomes, json_ct);
+            }
+
             let sink = match cfg.sinks.iter().find(|s| s.kind == kind) {
                 Some(s) => s.clone(),
                 None => {
@@ -1891,8 +1968,17 @@ fn route(
         }
 
         ("POST", _) if normalized == "/api/backup/import" => {
-            if req.body.len() > MAX_BODY {
-                return (413, json_ct, json_bytes(&json!({"ok": false, "error": "body too large"})), false);
+            if req.declared_len > BACKUP_MAX_BODY || req.body.len() > BACKUP_MAX_BODY {
+                return (413, json_ct, json_bytes(&json!({
+                    "ok": false,
+                    "error": format!("an archive larger than {} MB is refused", BACKUP_MAX_BODY / 1024 / 1024),
+                })), false);
+            }
+            if req.body.is_empty() {
+                return (400, json_ct, json_bytes(&json!({
+                    "ok": false,
+                    "error": "the request carried no archive",
+                })), false);
             }
             // The archive arrives as the raw body; the GUI has already asked the operator to
             // confirm by typing the word, and that confirmation is a UI contract rather than

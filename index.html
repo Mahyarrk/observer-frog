@@ -2296,6 +2296,7 @@
           <button class="settings-subtab" type="button" role="tab" data-subtab="access">Access</button>
           <button class="settings-subtab" type="button" role="tab" data-subtab="notify">Notifications</button>
           <button class="settings-subtab" type="button" role="tab" data-subtab="proxy">Proxy</button>
+          <button class="settings-subtab" type="button" role="tab" data-subtab="backup">Backup</button>
           </div>
 
         <div class="settings-panel" data-panel="node">
@@ -2505,6 +2506,73 @@
             <h2 class="settings-title">Notifications</h2>
             <p class="settings-hint" id="notify-role-note"></p>
             <div id="notify-routes"></div>
+          </div>
+
+          <!-- Web push. Present on a tail but inert and explained, like every other route card:
+               an operator should see the feature exists and why it is not theirs. -->
+          <div class="settings-card" id="push-card">
+            <h2 class="settings-title">Push to this phone</h2>
+            <p class="settings-hint" id="push-note"></p>
+
+            <div id="push-body">
+              <p class="settings-hint">
+                An alert sent this way arrives even when the app is closed, which is the one thing a
+                dashboard cannot do. It cannot report the head being down — a push is sent by the
+                head — so keep ntfy or Telegram switched on as well.
+              </p>
+
+              <div id="push-ios-steps" hidden>
+                <p class="settings-hint"><strong>On this iPhone, install it first:</strong></p>
+                <ol class="settings-hint" style="padding-left:1.4em">
+                  <li>Open this page in Safari.</li>
+                  <li>Tap the Share button.</li>
+                  <li>Choose <em>Add to Home Screen</em>.</li>
+                  <li>Open Observer from the Home Screen, then come back to this card.</li>
+                </ol>
+                <p class="settings-hint">
+                  iOS cannot receive a notification from a Safari tab at all — only from an app on the
+                  Home Screen. So there is no button here yet; that is the platform, not a fault.
+                </p>
+              </div>
+
+              <div id="push-actions">
+                <button class="settings-btn" type="button" id="push-subscribe">Enable notifications</button>
+                <button class="settings-btn" type="button" id="push-test">Send a test</button>
+                <p class="settings-hint" id="push-note-local"></p>
+              </div>
+
+              <div id="push-devices" style="margin-top:1em"></div>
+            </div>
+          </div>
+        </div>
+
+        <div class="settings-panel" data-panel="backup" hidden>
+          <div class="settings-card">
+            <h2 class="settings-title">Backup</h2>
+            <p class="settings-hint">
+              One file holding this install's identity: the config, the database (password, alert
+              tokens, node names), the TLS certificate and key, and the push key.
+              <strong>Treat it as a password</strong> — anyone holding it can take this machine's place.
+            </p>
+
+            <button class="settings-btn" type="button" id="backup-export">Download a backup</button>
+            <p class="settings-hint" id="backup-note"></p>
+
+            <hr style="border:none;border-top:1px solid var(--border);margin:1.4em 0" />
+
+            <h2 class="settings-title">Restore</h2>
+            <p class="settings-hint">
+              Replaces the config, database and keys on this machine. The current database is kept as
+              <code>status.db.pre-import</code> first, so a wrong file is recoverable. The service
+              must be restarted afterwards: everything in the archive is read at boot.
+            </p>
+            <input type="file" id="backup-file" accept=".tar,application/x-tar" />
+            <p class="settings-hint">
+              Type <strong>restore</strong> to confirm:
+              <input type="text" id="backup-confirm" placeholder="restore" style="margin-left:.5em;width:9em" />
+            </p>
+            <button class="settings-btn" type="button" id="backup-import" disabled>Restore from file</button>
+            <p class="settings-hint" id="backup-import-note"></p>
           </div>
         </div>
 
@@ -4390,6 +4458,218 @@
           </div>`;
       }
 
+      // ---- Push (web push to an installed app) ----------------------------------------------
+      // Head-only. On a tail the card is shown and explained rather than hidden, matching the rule
+      // the route cards already follow.
+      const pushState = { publicKey: null };
+
+      function b64ToUint8(base64) {
+        // Subscriptions arrive as unpadded base64url; `applicationServerKey` wants raw bytes.
+        const pad = '='.repeat((4 - (base64.length % 4)) % 4);
+        const raw = atob((base64 + pad).replace(/-/g, '+').replace(/_/g, '/'));
+        const out = new Uint8Array(raw.length);
+        for (let i = 0; i < raw.length; i++) out[i] = raw.charCodeAt(i);
+        return out;
+      }
+
+      function isStandaloneApp() {
+        return window.matchMedia('(display-mode: standalone)').matches ||
+          window.navigator.standalone === true;
+      }
+
+      function isIos() {
+        return /iPad|iPhone|iPod/.test(navigator.userAgent) ||
+          (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+      }
+
+      async function loadPush(force) {
+        const card = document.getElementById('push-card');
+        if (!card) return;
+        const note = document.getElementById('push-note');
+        const body = document.getElementById('push-body');
+        const iosSteps = document.getElementById('push-ios-steps');
+        const actions = document.getElementById('push-actions');
+        const devices = document.getElementById('push-devices');
+
+        // A tail does not serve this feature. Say so and stop; the card stays visible.
+        const serveBox = document.getElementById('set-serve');
+        if (serveBox && !serveBox.checked) {
+          note.textContent = 'This machine is a tail. Push belongs to the head, which sends the ' +
+            'alerts. Turn on serving the dashboard to configure it here.';
+          body.hidden = true;
+          return;
+        }
+        body.hidden = false;
+
+        const res = await api('/api/push/subscriptions');
+        if (!res || !res.ok) {
+          note.textContent = 'Push is unavailable: ' + ((res && res.error) || 'no answer from this node');
+          return;
+        }
+        const list = res.items || [];
+        pushState.publicKey = res.public_key || null;
+
+        if (!window.isSecureContext) {
+          note.textContent = 'Push needs HTTPS. This page is served over plain HTTP, so a subscription ' +
+            'cannot be created. Install a certificate under Access.';
+        } else if (!pushState.publicKey) {
+          note.textContent = 'No push key yet. Enabling notifications creates one.';
+        } else {
+          note.textContent = '';
+        }
+
+        // iOS: a Safari tab can never receive a push, so instructions instead of a button.
+        iosSteps.hidden = !(isIos() && !isStandaloneApp());
+        actions.hidden = isIos() && !isStandaloneApp();
+
+        const reg = await navigator.serviceWorker.getRegistration();
+        const existing = reg ? await reg.pushManager.getSubscription() : null;
+        const btn = document.getElementById('push-subscribe');
+        if (btn) btn.textContent = existing ? 'Disable notifications' : 'Enable notifications';
+
+        if (!list.length) {
+          devices.innerHTML = '<p class="settings-hint">No devices are subscribed yet.</p>';
+        } else {
+          devices.innerHTML = list.map((d) => {
+            const seen = d.last_delivered_ts
+              ? new Date(d.last_delivered_ts * 1000).toLocaleString()
+              : 'nothing yet';
+            const who = d.user_agent ? d.user_agent.slice(0, 40) : 'unknown browser';
+            const host = (d.host || '').replace('https://', '');
+            return '<div class="settings-route-row" style="display:flex;align-items:center;gap:.6em">' +
+              '<span style="flex:1">' + who + ' &middot; ' + host + '<br>' +
+              '<span class="settings-hint">last delivered: ' + seen + '</span></span>' +
+              '<button class="settings-btn" type="button" data-push-remove="' + d.id + '">Remove</button>' +
+              '</div>';
+          }).join('');
+          devices.querySelectorAll('[data-push-remove]').forEach((b) => {
+            b.addEventListener('click', async () => {
+              await api('/api/push/unsubscribe', { method: 'POST', body: { id: b.dataset.pushRemove } });
+              loadPush(true);
+            });
+          });
+        }
+      }
+
+      async function pushToggle() {
+        const localNote = document.getElementById('push-note-local');
+        localNote.textContent = '';
+        if (!pushState.publicKey) {
+          localNote.textContent = 'No push key available from this node.';
+          return;
+        }
+        const reg = await navigator.serviceWorker.getRegistration();
+        if (!reg) {
+          localNote.textContent = 'The service worker is not registered yet. Reload the page.';
+          return;
+        }
+
+        const existing = await reg.pushManager.getSubscription();
+        if (existing) {
+          await api('/api/push/unsubscribe', { method: 'POST', body: { endpoint: existing.endpoint } });
+          await existing.unsubscribe();
+          localNote.textContent = 'Notifications are off for this device.';
+          loadPush(true);
+          return;
+        }
+
+        // The prompt has to follow a gesture, and this runs from a click.
+        const permission = await Notification.requestPermission();
+        if (permission !== 'granted') {
+          localNote.textContent = 'The browser refused permission, so no alert can be shown.';
+          return;
+        }
+
+        const sub = await reg.pushManager.subscribe({
+          userVisibleOnly: true,
+          applicationServerKey: b64ToUint8(pushState.publicKey),
+        });
+        const keys = sub.toJSON().keys;
+        const res = await api('/api/push/subscribe', {
+          method: 'POST',
+          body: {
+            endpoint: sub.endpoint,
+            p256dh: keys.p256dh,
+            auth: keys.auth,
+            user_agent: navigator.userAgent,
+          },
+        });
+        localNote.textContent = (res && res.ok)
+          ? 'This device will now receive alerts.'
+          : 'Subscribed locally, but this node refused it: ' + ((res && res.error) || 'unknown error');
+        loadPush(true);
+      }
+
+      // A test that proves delivery, not submission: it asks the head to send now.
+      async function pushTest() {
+        const localNote = document.getElementById('push-note-local');
+        localNote.textContent = 'Sending…';
+        const res = await api('/api/notify/test', { method: 'POST', body: { kind: 'push' } });
+        localNote.textContent = (res && res.ok)
+          ? 'Sent. If nothing arrives, the subscription was accepted but the push service refused ' +
+            'it — the device list shows when one was last delivered.'
+          : 'Failed: ' + ((res && res.error) || 'no answer');
+      }
+
+      // ---- Backup tab -----------------------------------------------------------------------
+      function backupInit() {
+        const exportBtn = document.getElementById('backup-export');
+        if (!exportBtn) return;
+        const note = document.getElementById('backup-note');
+        const file = document.getElementById('backup-file');
+        const confirmBox = document.getElementById('backup-confirm');
+        const importBtn = document.getElementById('backup-import');
+        const importNote = document.getElementById('backup-import-note');
+
+        exportBtn.addEventListener('click', async () => {
+          note.textContent = 'Preparing…';
+          try {
+            const r = await fetch('/api/backup/export', { credentials: 'same-origin' });
+            if (!r.ok) {
+              const t = await r.json().catch(() => ({}));
+              note.textContent = 'Failed: ' + (t.error || ('HTTP ' + r.status));
+              return;
+            }
+            const blob = await r.blob();
+            const a = document.createElement('a');
+            a.href = URL.createObjectURL(blob);
+            a.download = 'observer-frog-backup-' +
+              new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-') + '.tar';
+            a.click();
+            URL.revokeObjectURL(a.href);
+            note.textContent = 'Downloaded. Store it somewhere you would store a password.';
+          } catch (e) {
+            note.textContent = 'Failed: ' + e.message;
+          }
+        });
+
+        // The typed confirmation is the whole safety mechanism: a file input alone is satisfied far
+        // too easily by the wrong file.
+        const syncBtn = () => {
+          const ok = file.files.length && confirmBox.value.trim().toLowerCase() === 'restore';
+          importBtn.disabled = !ok;
+        };
+        confirmBox.addEventListener('input', syncBtn);
+        file.addEventListener('change', syncBtn);
+
+        importBtn.addEventListener('click', async () => {
+          if (!file.files.length) return;
+          importNote.textContent = 'Restoring…';
+          const buf = await file.files[0].arrayBuffer();
+          const r = await fetch('/api/backup/import', {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: { 'Content-Type': 'application/x-tar' },
+            body: buf,
+          });
+          const j = await r.json().catch(() => ({}));
+          importNote.textContent = (r.ok && j.ok)
+            ? 'Restored: ' + (j.files || []).join(', ') +
+              '. Restart the service now — the config, database and keys are read at boot.'
+            : 'Refused: ' + (j.error || ('HTTP ' + r.status));
+        });
+      }
+
       // ---- Proxy tab -----------------------------------------------------------------------
       // One proxy for the node, not a field per route. Both endpoints are collected because each
       // sink uses a different one; the server fans them out across every route.
@@ -5318,6 +5598,14 @@
         const saved = localStorage.getItem('of-settings-subtab');
         if (saved) switchSettingsTab(saved);
       } catch (_) {}
+
+      // Wired once, not per tab visit, so a second visit does not stack listeners.
+      (function wirePushButtons() {
+        const subBtn = document.getElementById('push-subscribe');
+        const testBtn = document.getElementById('push-test');
+        if (subBtn) subBtn.addEventListener('click', pushToggle);
+        if (testBtn) testBtn.addEventListener('click', pushTest);
+      })();
 
       const elGearBtn = document.getElementById('gear-btn');
       if (elGearBtn) {
