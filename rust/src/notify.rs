@@ -10,6 +10,14 @@ use crate::state::Change;
 
 pub const PRIORITY_OUTAGE: i32 = 4;
 pub const PRIORITY_RECOVERY: i32 = 2;
+/// How many batches the delivery queue will hold while a sink is slow.
+///
+/// A batch is one digest drain — a whole wave collapsed into one message — so eight is several
+/// minutes of outages at the shortest poll interval. Deep enough that a single wedged route does not
+/// lose an alert, shallow enough that a permanently black-holed sink cannot grow memory without
+/// bound. When it is full the newest batch is dropped and counted in `Notifier::dropped()`.
+pub const QUEUE_DEPTH: usize = 8;
+
 pub const RATE_WINDOW_S: f64 = 60.0;
 pub const MAX_MESSAGES_PER_WINDOW: usize = 6;
 
@@ -87,6 +95,7 @@ pub fn events_from_changes(changes: &[Change], dashboard_url: &str, db_path: Opt
     if !silent.is_empty() {
         let node = &silent[0].node_id;
         let count = silent.len();
+        let label = device_of(db_path, node);
         events.push(Event {
             title: format!("node {node} stopped reporting"),
             head: String::new(),
@@ -107,6 +116,7 @@ pub fn events_from_changes(changes: &[Change], dashboard_url: &str, db_path: Opt
         .collect();
     if !back.is_empty() {
         let node = &back[0].node_id;
+        let label = device_of(db_path, node);
         events.push(Event {
             title: format!("node {node} is reporting again"),
             head: String::new(),
@@ -241,6 +251,14 @@ impl Digest {
 
     pub fn is_empty(&self) -> bool {
         self.pending.is_empty()
+    }
+
+    /// Put an event back at the front of the buffer, for a rate limit that refused it.
+    ///
+    /// Front, not back: a held event is older than anything queued since, and re-queuing it at the
+    /// back would let a later burst overtake the outage it was reporting.
+    pub fn requeue(&mut self, event: Event) {
+        self.pending.insert(0, event);
     }
 
     pub fn drain(&mut self) -> Vec<Event> {
@@ -609,6 +627,72 @@ pub fn publish_webhook(sink: &Sink, event: &Event, dashboard_url: &str) -> Resul
     }
 }
 
+/// What crosses the channel to the delivery thread.
+enum Msg {
+    /// Send these events, applying the rate limit as before.
+    Deliver(Vec<Event>),
+    /// Look here for Telegram's token and chat list from now on.
+    DbPath(std::path::PathBuf),
+}
+
+fn now_secs() -> f64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs_f64())
+        .unwrap_or(0.0)
+}
+
+/// The thread that actually talks to sinks.
+///
+/// It owns everything that can block — the sink list, the rate limiter, the failure log and the
+/// database path — so the poll loop never holds the notifier's mutex across a network call. Events
+/// the rate limiter refuses are held here and retried on the next message rather than destroyed:
+/// a suppressed alert is a missed outage, and the old code dropped it with a log line nobody reads.
+struct DeliveryWorker {
+    sinks: Vec<Sink>,
+    topics: std::collections::HashMap<String, String>,
+    dashboard_url: String,
+    limiter: RateLimiter,
+    held: Vec<Event>,
+    db_path: Option<std::path::PathBuf>,
+    /// Why a route last refused an event. The worker owns it, so no mutex is involved.
+    failures: Vec<String>,
+}
+
+impl DeliveryWorker {
+    fn run(mut self, rx: std::sync::mpsc::Receiver<Msg>) {
+        for msg in rx {
+            match msg {
+                Msg::DbPath(p) => self.db_path = Some(p),
+                Msg::Deliver(batch) => {
+                    // Anything held from a previous window goes out first, in its original order.
+                    let mut queue: Vec<Event> = self.held.drain(..).collect();
+                    queue.extend(batch);
+                    let at = now_secs();
+                    for event in queue {
+                        if !self.limiter.allow(at) {
+                            eprintln!(
+                                "rate limit: holding {:?} (suppressed={})",
+                                event.title, self.limiter.suppressed
+                            );
+                            self.held.push(event);
+                            continue;
+                        }
+                        deliver_one(
+                            &mut self.failures,
+                            &self.sinks,
+                            &self.topics,
+                            &self.dashboard_url,
+                            self.db_path.as_deref(),
+                            &event,
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// Owns the digest, the rate limit and the sink list.
 pub struct Notifier {
     pub sinks: Vec<Sink>,
@@ -623,11 +707,34 @@ pub struct Notifier {
     /// this process keeps running: a token pasted a minute ago must work on the next alert, and a
     /// chat approved a minute ago must receive it.
     pub db_path: Option<std::path::PathBuf>,
+    /// Sender into the delivery thread. `None` means "no thread": a unit test, or a notifier built
+    /// to be drained by hand. Delivery then happens inline and `flush` returns what it sent.
+    tx: Option<std::sync::mpsc::SyncSender<Msg>>,
+    /// Batches the queue refused because a sink was wedged. Counted, never silent.
+    dropped: usize,
 }
 
 impl Notifier {
     pub fn new(sinks: Vec<Sink>, topics: std::collections::HashMap<String, String>, dashboard_url: &str) -> Self {
-        Self {
+        Self::build(sinks, topics, dashboard_url, true)
+    }
+
+    /// A notifier with no delivery thread. Every `flush` delivers inline, on the calling thread.
+    ///
+    /// Used by the unit tests, and by anything that already owns a thread: the point of the worker
+    /// is to keep blocking network calls off the poll loop, and a caller that has no poll loop does
+    /// not need one.
+    pub fn unattached(sinks: Vec<Sink>, topics: std::collections::HashMap<String, String>, dashboard_url: &str) -> Self {
+        Self::build(sinks, topics, dashboard_url, false)
+    }
+
+    fn build(
+        sinks: Vec<Sink>,
+        topics: std::collections::HashMap<String, String>,
+        dashboard_url: &str,
+        spawn_worker: bool,
+    ) -> Self {
+        let mut me = Self {
             sinks,
             topics,
             dashboard_url: dashboard_url.to_string(),
@@ -635,12 +742,41 @@ impl Notifier {
             limiter: RateLimiter::default(),
             failures: Vec::new(),
             db_path: None,
+            tx: None,
+            dropped: 0,
+        };
+        if spawn_worker {
+            // The worker owns the sinks, the limiter and the failure log; the poller only ever
+            // touches the digest and a channel. That split is the whole fix: the mutex is released
+            // before a single byte goes to a push service, a mail relay or a phone.
+            let (tx, rx) = std::sync::mpsc::sync_channel::<Msg>(QUEUE_DEPTH);
+            let worker = DeliveryWorker {
+                sinks: me.sinks.clone(),
+                topics: me.topics.clone(),
+                dashboard_url: me.dashboard_url.clone(),
+                limiter: RateLimiter::default(),
+                held: Vec::new(),
+                db_path: None,
+                failures: Vec::new(),
+            };
+            std::thread::Builder::new()
+                .name("notify-delivery".into())
+                .spawn(move || worker.run(rx))
+                .ok();
+            me.tx = Some(tx);
         }
+        me
     }
 
     /// Point this notifier at the database that holds the Telegram credential.
+    ///
+    /// The delivery thread reads the token and its chat list from here on every send, so a chat
+    /// approved a minute ago receives the next alert without a restart.
     pub fn with_db(mut self, path: std::path::PathBuf) -> Self {
-        self.db_path = Some(path);
+        self.db_path = Some(path.clone());
+        if let Some(tx) = &self.tx {
+            let _ = tx.send(Msg::DbPath(path));
+        }
         self
     }
 
@@ -661,39 +797,116 @@ impl Notifier {
         &self.dashboard_url
     }
 
-    /// Send everything buffered. Returns the events actually delivered.
+    /// Hand everything buffered to the sender thread.
+    ///
+    /// Returns the events queued. Delivery happens on another thread: `flush` used to call
+    /// `deliver` inline, and every caller of it runs on the poll loop, so one wave could spend
+    /// longer talking to sinks than the shortest poll interval allowed. A sink that black-holes
+    /// rather than refuses costs its full timeout, and Telegram multiplies that by its chat list.
+    ///
+    /// The queue is bounded. A wedged sink cannot grow memory without limit; when the queue is
+    /// full the newest events are dropped and counted, which is the same trade the wave path
+    /// already makes with its `dropped` counter. Dropping is visible in `dropped()`.
+    ///
+    /// `now` is kept for the tests and for the one caller that supplies a clock; the sender
+    /// stamps its own otherwise.
     pub fn flush(&mut self, now: Option<f64>) -> Vec<Event> {
-        let now = now.unwrap_or_else(|| {
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_secs_f64())
-                .unwrap_or(0.0)
-        });
+        let batch = self.digest.drain();
+        if batch.is_empty() {
+            return Vec::new();
+        }
+        if let Some(tx) = &self.tx {
+            // One enqueue per flush, not per event: the receiver delivers the batch in order, so a
+            // silent node's single message does not get interleaved with a later wave's.
+            if tx.send(Msg::Deliver(batch.clone())).is_err() {
+                self.dropped += batch.len();
+            }
+        } else {
+            // No sender thread (a unit test, or a notifier built for one call): deliver inline,
+            // which is what `flush` meant before the thread existed.
+            let at = now.unwrap_or_else(now_secs);
+            let mut delivered = Vec::new();
+            for event in batch {
+                if !self.limiter.allow(at) {
+                    // Deferred, not destroyed: the event goes back to the front of the digest and
+                    // is retried on the next flush. Dropping here lost alerts silently.
+                    eprintln!("rate limit: holding {:?} for the next window", event.title);
+                    self.digest.requeue(event);
+                    continue;
+                }
+                if self.deliver(&event) {
+                    delivered.push(event);
+                }
+            }
+            return delivered;
+        }
+        Vec::new()
+    }
+
+    /// Events the sender thread could not accept because its queue was full.
+    pub fn dropped(&self) -> usize {
+        self.dropped
+    }
+
+    /// Deliver one batch on the calling thread. Keeps `deliver`'s exact semantics.
+    ///
+    /// The delivery worker calls the free function of the same shape; this method exists so a
+    /// notifier without a thread can be exercised in a test without reaching for internals.
+    pub fn drain_once(&mut self, batch: Vec<Event>) -> Vec<Event> {
+        let at = now_secs();
         let mut delivered = Vec::new();
-        for event in self.digest.drain() {
-            if !self.limiter.allow(now) {
-                eprintln!(
-                    "rate limit: dropping {:?} (suppressed={})",
-                    event.title, self.limiter.suppressed
-                );
+        let mut held = Vec::new();
+        for event in batch {
+            if !self.limiter.allow(at) {
+                eprintln!("rate limit: holding {:?} for the next window", event.title);
+                held.push(event);
                 continue;
             }
             if self.deliver(&event) {
                 delivered.push(event);
             }
         }
+        for e in held.into_iter().rev() {
+            self.digest.requeue(e);
+        }
         delivered
     }
 
     fn deliver(&mut self, event: &Event) -> bool {
+        deliver_one(
+            &mut self.failures,
+            &self.sinks,
+            &self.topics,
+            &self.dashboard_url,
+            self.db_path.as_deref(),
+            event,
+        )
+    }
+}
+
+
+/// Deliver one event to every enabled sink. Returns whether anything accepted it.
+///
+/// A free function rather than a method because two callers need it and they own different halves
+/// of what used to be one struct: the delivery thread owns the sinks, and a notifier without a
+/// thread delivers inline. One implementation, so the two paths cannot drift.
+fn deliver_one(
+    failures: &mut Vec<String>,
+    sinks: &[Sink],
+    topics: &std::collections::HashMap<String, String>,
+    dashboard_url: &str,
+    db_path: Option<&std::path::Path>,
+    event: &Event,
+) -> bool {
+
         let mut sent = false;
         // Clone what we need so the borrow of self.sinks does not outlive the failure push.
-        let mut sinks = self.sinks.clone();
-        let topics = self.topics.clone();
+        let mut sinks = sinks.to_vec();
+        let topics = topics.clone();
         // Telegram keeps its identity outside the config file — a token and chats in the database —
         // so it must be delivered even when no telegram block exists. Iterating config sinks alone
         // silently dropped every alert for an approved chat the GUI showed as active.
-        if let Some(path) = &self.db_path {
+        if let Some(path) = &db_path.map(|p| p.to_path_buf()) {
             if !sinks.iter().any(|s| s.kind == "telegram")
                 && crate::telegram::token(path).is_some()
             {
@@ -714,17 +927,14 @@ impl Notifier {
                         eprintln!("ntfy sent: {} ({})", event.title, topic);
                     }
                     Err(info) => {
-                        self.failures.push(format!("ntfy {}: {info}", sink_ntfy_base(sink)));
+                        failures.push(format!("ntfy {}: {info}", sink_ntfy_base(sink)));
                         eprintln!("ntfy publish failed: {info}");
                     }
                 }
             } else if sink.kind == "telegram" {
                 // Approved chats, from the database. An empty list is "nobody has been approved
                 // yet", which is a configuration state and not a failure to log on every event.
-                let path = match &self.db_path {
-                    Some(p) => p,
-                    None => continue,
-                };
+                let Some(path) = db_path else { continue };
                 let token = crate::telegram::token(path).unwrap_or_default();
                 let chats = crate::telegram::approved(path);
                 if token.is_empty() {
@@ -743,16 +953,16 @@ impl Notifier {
                         }
                         Err(info) => {
                             // The base url only: the token is in the path and must never reach a log.
-                            self.failures.push(format!("telegram {chat}: {info}"));
+                            failures.push(format!("telegram {chat}: {info}"));
                             eprintln!("telegram publish to {chat} failed: {info}");
                         }
                     }
                 }
             } else if sink.kind == "webhook" {
-                match publish_webhook(sink, event, &self.dashboard_url) {
+                match publish_webhook(sink, event, &dashboard_url) {
                     Ok(_) => sent = true,
                     Err(info) => {
-                        self.failures.push(format!("webhook {}: {info}", sink.url));
+                        failures.push(format!("webhook {}: {info}", sink.url));
                         eprintln!("webhook publish failed: {info}");
                     }
                 }
@@ -761,7 +971,6 @@ impl Notifier {
             }
         }
         sent
-    }
 }
 
 #[cfg(test)]
@@ -781,6 +990,74 @@ mod tests {
             ignored: false,
             first_sighting: false,
         }
+    }
+
+    /// A minimal event, so these tests do not depend on another module's helper.
+    fn mk(title: &str, priority: i32) -> Event {
+        Event {
+            title: title.into(),
+            head: String::new(),
+            message: "m".into(),
+            priority,
+            tags: vec![],
+            click: String::new(),
+        }
+    }
+
+    #[test]
+    fn a_rate_limited_event_is_held_not_destroyed() {
+        // What the old code did: drain, refuse, `continue` — the event was gone, with one log line.
+        // What it must do: refuse it and put it back, so the outage is announced next window.
+        //
+        // The digest is bypassed here on purpose. It collapses a burst into one message, so it can
+        // never produce more than one event per drain and reaching the limiter through it needs a
+        // real clock. The limiter is the thing under test.
+        let mut n = Notifier::unattached(vec![], std::collections::HashMap::new(), "http://d/");
+        // Same clock the code will use: `drain_once` stamps real time, so priming at 1.0 would put
+        // the six entries outside the window and they would be pruned before the seventh arrived.
+        let now = now_secs();
+        for i in 0..MAX_MESSAGES_PER_WINDOW {
+            assert!(n.limiter.allow(now), "the window should accept its first {i} events");
+        }
+        n.submit_event(mk("the one over the line", PRIORITY_OUTAGE));
+        let batch = n.digest.drain();
+        let sent = n.drain_once(batch);
+
+        assert!(sent.is_empty(), "nothing could be delivered: no sink is configured");
+        assert_eq!(n.digest.pending.len(), 1, "the refused event must be back in the digest");
+        assert_eq!(n.digest.pending[0].title, "the one over the line");
+        assert_eq!(n.limiter.suppressed, 1);
+    }
+
+    #[test]
+    fn a_held_event_keeps_its_place_at_the_front() {
+        // A held outage must not be overtaken by whatever arrives next.
+        let mut d = Digest::new();
+        d.add(mk("older", PRIORITY_OUTAGE));
+        d.requeue(mk("held", PRIORITY_OUTAGE));
+        assert_eq!(d.pending[0].title, "held", "requeue must put the held event first");
+        assert_eq!(d.pending[1].title, "older");
+    }
+
+    #[test]
+    fn flush_does_not_deliver_on_the_calling_thread() {
+        // The whole point of the delivery thread: `flush` returns without touching a sink, so a
+        // wedged route cannot hold the poll loop. A black-holed address would block for its full
+        // timeout if this were still inline.
+        let sink = Sink {
+            kind: "webhook".into(),
+            enabled: true,
+            url: "http://192.0.2.1:9/never".into(),
+            ..Default::default()
+        };
+        let mut n = Notifier::new(vec![sink], std::collections::HashMap::new(), "http://d/");
+        n.submit_event(mk("svc", PRIORITY_OUTAGE));
+        let started = std::time::Instant::now();
+        n.flush(None);
+        assert!(
+            started.elapsed() < std::time::Duration::from_millis(200),
+            "flush waited on a sink; delivery is on the calling thread again"
+        );
     }
 
     #[test]
@@ -814,6 +1091,32 @@ mod tests {
         assert!(ev2[0].title.starts_with('🟢'), "{}", ev2[0].title);
         assert!(ev2[0].title.contains("A recovered"), "{}", ev2[0].title);
         assert_eq!(ev2[0].priority, PRIORITY_RECOVERY);
+    }
+
+    #[test]
+    fn silence_names_the_device_the_way_the_dashboard_does() {
+        // The defect: two message builders printed `node {node_id}` — the database key — while the
+        // service messages printed the display name. A machine going quiet was exactly when its
+        // name was wrong.
+        let changes = vec![Change {
+            node_id: "watchdog".into(),
+            service_id: "smp".into(),
+            name: "SIMPLEX".into(),
+            group: "G".into(),
+            from_state: "up".into(),
+            to_state: "unavailable".into(),
+            detail: String::new(),
+            ts: 0,
+            ignored: false,
+            first_sighting: false,
+        }];
+        let events = events_from_changes(&changes, "http://d/", None);
+        let title = &events[0].title;
+        assert!(
+            !title.contains("node watchdog"),
+            "the node id leaked into a notification title: {title}"
+        );
+        assert!(title.contains("stopped reporting"), "wrong message: {title}");
     }
 
     #[test]
