@@ -2709,6 +2709,8 @@
       <div>ENDPOINT: GET <span id="brand-endpoint">/api/status</span> &bull; INTERVAL: <span id="brand-interval">30s</span> &bull; <span id="build-tag">build</span></div>
       <div class="pwa-badge">
         <span id="pwa-mode-indicator">PWA READY</span>
+        <button class="settings-btn" type="button" id="install-app" hidden>Install app</button>
+        <span class="settings-hint" id="install-note"></span>
       </div>
     </footer>
   </div>
@@ -3817,6 +3819,40 @@
       }
 
       // Service Worker registration for offline app-shell caching and PWA installability
+      // Android fires `beforeinstallprompt` when the app is installable; iOS never does. The event
+      // must be captured and its default suppressed, or Chrome shows its own banner and the button
+      // below has nothing to call.
+      let deferredInstall = null;
+      window.addEventListener('beforeinstallprompt', (e) => {
+        e.preventDefault();
+        deferredInstall = e;
+        const btn = document.getElementById('install-app');
+        if (btn) btn.hidden = false;
+      });
+      window.addEventListener('appinstalled', () => {
+        deferredInstall = null;
+        const btn = document.getElementById('install-app');
+        if (btn) btn.hidden = true;
+      });
+
+      async function installApp() {
+        const note = document.getElementById('install-note');
+        if (!deferredInstall) {
+          if (note) note.textContent = 'This browser did not offer an install prompt; use its menu.';
+          return;
+        }
+        deferredInstall.prompt();
+        const choice = await deferredInstall.userChoice;
+        if (note) {
+          note.textContent = choice.outcome === 'accepted'
+            ? 'Installed. Open it from your launcher.'
+            : 'Not installed. You can install it later from the browser menu.';
+        }
+        deferredInstall = null;
+        const btn = document.getElementById('install-app');
+        if (btn) btn.hidden = true;
+      }
+
       function registerInlineServiceWorker() {
         const isStandalone = window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone === true;
         if (isStandalone) {
@@ -5600,6 +5636,9 @@
       } catch (_) {}
 
       // Wired once, not per tab visit, so a second visit does not stack listeners.
+      const installBtnEl = document.getElementById('install-app');
+      if (installBtnEl) installBtnEl.addEventListener('click', installApp);
+
       (function wirePushButtons() {
         const subBtn = document.getElementById('push-subscribe');
         const testBtn = document.getElementById('push-test');
