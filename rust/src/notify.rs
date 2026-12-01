@@ -18,6 +18,17 @@ pub const PRIORITY_RECOVERY: i32 = 2;
 /// bound. When it is full the newest batch is dropped and counted in `Notifier::dropped()`.
 pub const QUEUE_DEPTH: usize = 8;
 
+/// How long one push send may take before it counts as a failure.
+///
+/// Shorter than the six seconds the other sinks get: a push service either accepts quickly or the
+/// device is unreachable, and the delivery thread should not sit on a dead phone.
+pub const PUSH_TIMEOUT_S: u64 = 4;
+
+/// The `sub` claim every push carries. The specification wants a contact URL and the services
+/// reject a bare address; it is a constant because a setting whose only job is to be well-formed is
+/// a setting nobody changes.
+pub const PUSH_SUBJECT: &str = "mailto:observer-frog@localhost";
+
 pub const RATE_WINDOW_S: f64 = 60.0;
 pub const MAX_MESSAGES_PER_WINDOW: usize = 6;
 
@@ -970,6 +981,42 @@ fn deliver_one(
                 eprintln!("unknown sink type {:?} skipped", sink.kind);
             }
         }
+
+        // Web push is deliberately not a config sink. A sink is something the operator types in; a
+        // subscription is a device that asked to be told. It needs no address and no token, only the
+        // rows, so it is delivered here when there are any and is silent when there are none.
+        //
+        // Head-only by construction: a tail has no rows and no VAPID key, and `send_all` returns an
+        // empty list rather than an error in that case.
+        if let Some(db) = db_path {
+            let msg = crate::push::send::Message {
+                title: &event.title,
+                body: &event.message,
+                // The LAN URL, always. `event.click` is built from the configured bind and port,
+                // which is the address the dashboard actually serves.
+                url: &event.click,
+                tag: event.tags.first().map(|s| s.as_str()).unwrap_or("observer-frog"),
+            };
+            let outcomes = crate::push::send::send_all(
+                db,
+                &msg,
+                PUSH_SUBJECT,
+                std::time::Duration::from_secs(PUSH_TIMEOUT_S),
+            );
+            for (id, outcome) in outcomes {
+                match outcome {
+                    crate::push::send::Outcome::Accepted => sent = true,
+                    crate::push::send::Outcome::Gone => {
+                        eprintln!("push: subscription {id} is gone, removed");
+                    }
+                    crate::push::send::Outcome::Failed(why) => {
+                        failures.push(format!("push {id}: {why}"));
+                        eprintln!("push failed for {id}: {why}");
+                    }
+                }
+            }
+        }
+
         sent
 }
 
