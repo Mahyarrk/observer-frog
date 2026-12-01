@@ -369,6 +369,16 @@ adjusted for where the phone happens to be: at home a tap opens the service, awa
 not resolve unless a tunnel is up. Predictable beats clever, and a link that sometimes works is worse
 than one that always points at the same place.
 
+### The contact claim
+
+Every push carries a `sub` claim: a contact the push service can hold the sender to. It is
+`https://github.com/Mahyarrk/observer-frog` by default, and an `https://` URL is enough — no mailbox is
+required.
+
+This is worth knowing because a *fabricated* mailbox is rejected. `mailto:anything@localhost` returns
+`403 BadJwtToken` from Apple, and the sender sees only a 403, which looks exactly like a bad key or a
+wrong clock. If a push fails with 403 and the keys are fine, this claim is the thing to check.
+
 ### The certificate
 
 Push requires HTTPS with a certificate the phone trusts. Both phones must trust the CA that signed
