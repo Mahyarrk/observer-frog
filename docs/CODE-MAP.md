@@ -64,8 +64,8 @@ specification.
 | `probes.rs` | 573 | The five probe kinds; every "is it up" answer comes from `run()` |
 | `poller.rs` | 382 | One wave: process snapshot, bounded concurrency, memory attribution |
 | `state.rs` | 834 | The state machine — confirmations, incidents, rollups, transitions |
-| `db.rs` | 806 | Schema v10, the migration ladder, retention |
-| `server.rs` | 2133 | The HTTP server, all routes, auth gate, TLS upload |
+| `db.rs` | 817 | Schema v11, the migration ladder, retention |
+| `server.rs` | 2133 | The HTTP server, all 32 routes, auth gate, TLS upload, static assets |
 | `runtime.rs` | 533 | Threads: poll wave, silence sweeper, advertisement |
 | `notify.rs` | 1103 | Event rendering, digest, rate limit, ntfy + telegram + webhook senders |
 | `tail.rs` | 340 | Build a report, post it, classify the answer as `Outcome` |
@@ -335,10 +335,11 @@ running that fought for the port.
 
 Not opinions — measured.
 
-**`/api/notify/test` exists and works, but is in no route list.** `DASHBOARD_ROUTES` has 26 entries
-and the test asserts that count; the actual `route()` matches 27 paths. The test protects the
-constant, not reality, so adding a route passes while adding it to the list is optional. The
-notifications test button works; the classification list is one short.
+**The route list is complete; the test that guards it still proves nothing.** `DASHBOARD_ROUTES` now
+has 32 entries including `/api/notify/test`, and the count is asserted. But the test compares the list
+to a hardcoded number and to `REPORTS_PORT_ROUTES` — it never scans the match arms in `route()`, so a
+route added to the router without being classified still passes. The list is correct today; the check
+is still decorative. Making it scan the router is one function, and `PLAN-0.7.0.md` schedules it.
 
 **`catalog::Entry::expected_off` is carried all the way to the API and then ignored.** The field
 exists, parses, survives the round trip, and is asserted in a test — but nothing in `state.rs` or
@@ -379,7 +380,7 @@ function a future automatic-discovery feature would use — but nothing calls it
 
 ```
 cd rust && cargo build --release        # ~2.6 MB, LTO, opt-level=z, panics abort
-cargo test                              # 143 tests
+cargo test                              # 179 tests
 ```
 
 Deploy is **build on the Linux box and copy to the other Linux boxes** — a macOS build is an arm64
