@@ -2722,7 +2722,7 @@
       const API_BASE = (window.location.pathname.replace(/\/$/, '') || '');
       // Bump on every shell change. Declared before first use: a `const` referenced above its
       // declaration throws a TDZ error and takes the whole script down (it did).
-      const BUILD = 'of-90';
+      const BUILD = 'of-91';
       // Show the address actually in use, not a baked-in host.
       (function () {
         const el = document.getElementById('brand-url');
@@ -4583,6 +4583,32 @@
         return reg || null;
       }
 
+      /// This device's push subscription, asked defensively.
+      ///
+      /// Three things go wrong on a cold start and all three look identical from the outside — no
+      /// subscription — so each is handled here rather than at every call site: the registration is
+      /// not up yet, `getSubscription()` returns null while the push service is still being asked,
+      /// or it throws. The card must never conclude "unsubscribed" from a failed question.
+      async function currentSubscription() {
+        const reg = await workerReady();
+        if (!reg) return { reg: null, existing: null, error: null };
+        if (!reg.pushManager) return { reg, existing: null, error: 'this browser exposes no push manager' };
+
+        const deadline = Date.now() + 5000;
+        let lastErr = null;
+        while (Date.now() < deadline) {
+          try {
+            const sub = await reg.pushManager.getSubscription();
+            if (sub) return { reg, existing: sub, error: null };
+            // Null is not yet an answer: keep asking until the deadline.
+          } catch (e) {
+            lastErr = String((e && e.name) || e) + ': ' + String((e && e.message) || '');
+          }
+          await new Promise((r) => setTimeout(r, 250));
+        }
+        return { reg, existing: null, error: lastErr };
+      }
+
       function isStandaloneApp() {
         return window.matchMedia('(display-mode: standalone)').matches ||
           window.navigator.standalone === true;
@@ -4644,16 +4670,29 @@
         iosSteps.hidden = !(isIos() && !isStandaloneApp());
         actions.hidden = isIos() && !isStandaloneApp();
 
-        const reg = await workerReady();
-        const existing = reg ? await reg.pushManager.getSubscription() : null;
+        // iOS can return null from getSubscription() for a second or two after a cold start, even
+        // once the worker is ready — and it can throw outright. Either way the card used to die
+        // here, leaving no note and no device list, which reads as "you are not subscribed".
+        const { reg, existing, error: subErr } = await currentSubscription();
         pushState.subscribed = !!existing;
         if (btn) btn.textContent = existing ? 'Disable notifications' : 'Enable notifications';
+        if (subErr) {
+          note.textContent = 'Could not read this phone\'s subscription: ' + subErr;
+        }
         // The subscription lives in the browser, not on the server. Reporting "off" while the
         // browser holds a live one is what made a reopen look like a lost setting.
         if (existing) {
           actions.hidden = false;
           iosSteps.hidden = true;
         }
+
+        // This phone first, from its own subscription: the authoritative answer for "am I
+        // receiving". The server list is what the head knows, which can lag or be empty while a
+        // subscription is perfectly alive.
+        const mineRow = existing
+          ? '<div class="settings-route-row"><span style="flex:1">This phone' +
+            '<br><span class="settings-hint">subscribed in this browser</span></span></div>'
+          : '';
 
         if (!list.length) {
           devices.innerHTML = existing
@@ -4664,7 +4703,7 @@
               'Press Disable, then Enable, to register it again.</p>'
             : '<p class="settings-hint">No devices are subscribed yet.</p>';
         } else {
-          devices.innerHTML = list.map((d) => {
+        devices.innerHTML = mineRow + list.map((d) => {
             const seen = d.last_delivered_ts
               ? new Date(d.last_delivered_ts * 1000).toLocaleString()
               : 'nothing yet';
