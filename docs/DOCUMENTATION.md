@@ -891,8 +891,9 @@ Shipped so far:
 **0.7.0 is the current release.** 212 tests, one source tree, macOS and two Linux distributions, two
 published binaries.
 
-Next is 0.7.5: Windows, gated on a machine existing to test against, because Task Scheduler is not
-systemd and a claim without a machine under it is not a claim.
+Next is 0.7.5: more services to watch, marked experimental because they are untested on the
+maintainer's machines. After that, 0.8.0 adds Windows, gated on a machine existing to test against,
+because Task Scheduler is not systemd and a claim without a machine under it is not a claim.
 
 ### Deliberately not doing
 
@@ -908,9 +909,9 @@ binary tested against a snapshot, and the failure mode is subtle rather than lou
 
 ### Open
 
-Windows is scheduled as 0.7.5. Graph granularity, per-service against per-node, is not settled and is
-not urgent. Push client and VAPID storage were settled during 0.7.0 and are recorded in the design
-section above.
+Windows is scheduled as 0.8.0, moved back from 0.7.5. Graph granularity, per-service against per-node,
+is not settled and is not urgent. Push client and VAPID storage were settled during 0.7.0 and are
+recorded in the design section above.
 
 ---
 
