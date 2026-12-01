@@ -673,6 +673,11 @@ pub const DASHBOARD_ROUTES: &[&str] = &[
     "/api/pair/decide",
     "/api/pair/remove",
     "/api/ignore",
+    "/api/push/subscribe",
+    "/api/push/unsubscribe",
+    "/api/push/subscriptions",
+    "/api/backup/export",
+    "/api/backup/import",
 ];
 
 struct Request {
@@ -745,6 +750,7 @@ fn handle<S: Read + Write>(mut stream: S, app: Arc<App>, conn: ConnMeta) {
     };
 
     let mut cookie: Option<String> = None;
+    EXTRA_HEADERS.with(|h| h.borrow_mut().clear());
     let (code, ctype, payload, cors) = route(&req, &app, conn, &mut cookie);
     let head_only = req.method == "HEAD";
     let mut out = Vec::new();
@@ -758,6 +764,13 @@ fn handle<S: Read + Write>(mut stream: S, app: Arc<App>, conn: ConnMeta) {
     if cors {
         out.extend_from_slice(b"Access-Control-Allow-Origin: *\r\n");
     }
+    // Rare headers a route wants but the return tuple cannot carry — a download filename, mostly.
+    EXTRA_HEADERS.with(|h| {
+        for line in h.borrow().iter() {
+            out.extend_from_slice(line.as_bytes());
+            out.extend_from_slice(b"\r\n");
+        }
+    });
     out.extend_from_slice(b"Connection: close\r\n\r\n");
     if !head_only {
         out.extend_from_slice(&payload);
@@ -883,6 +896,29 @@ fn reason(code: u16) -> &'static str {
         500 => "Internal Server Error",
         _ => "OK",
     }
+}
+
+thread_local! {
+    /// Response headers a single route adds for a single request. Cleared before every dispatch.
+    static EXTRA_HEADERS: std::cell::RefCell<Vec<String>> = std::cell::RefCell::new(Vec::new());
+}
+
+/// Ask the response writer to emit one more header line.
+fn want_header(line: String) {
+    EXTRA_HEADERS.with(|h| h.borrow_mut().push(line));
+}
+
+/// The VAPID public key the browser needs in order to subscribe, if one exists yet.
+///
+/// `None` until the key is generated, which happens on first push use. The card shows installation
+/// instructions rather than a dead button in that state.
+fn push_public_key(app: &Arc<App>) -> Option<String> {
+    if !app.cfg.serve {
+        return None;
+    }
+    crate::push::keystore::load_or_create(&app.cfg.db_path)
+        .ok()
+        .map(|k| k.public_base64())
 }
 
 /// The cookie a route wants written, if any. Passed in rather than returned so the four-tuple every
@@ -1716,6 +1752,178 @@ fn route(
                 "ok": true, "requests": rows, "paired": known,
             })), false)
         }
+        // ---- web push --------------------------------------------------------------------
+        //
+        // Head-only. A tail cannot honour a subscription and must never hold the key that signs
+        // one, so the whole surface answers 404 there — the same shape the reports port uses, and
+        // the same gate the silence sweeper reads.
+        ("POST", _) if normalized == "/api/push/subscribe" => {
+            if !app.cfg.serve {
+                return (404, json_ct, json_bytes(&json!({"error": "not found"})), false);
+            }
+            if req.body.len() > MAX_BODY {
+                return (413, json_ct, json_bytes(&json!({"ok": false, "error": "body too large"})), false);
+            }
+            let b: Value = serde_json::from_slice(&req.body).unwrap_or(json!({}));
+            let endpoint = b.get("endpoint").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+            let p256dh = b.get("p256dh").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+            let auth = b.get("auth").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+            let ua = b.get("user_agent").and_then(|v| v.as_str()).unwrap_or("").to_string();
+
+            // Validate before storing: a malformed subscription that reaches the table is a 500 on
+            // the next outage, at the worst possible moment.
+            let candidate = crate::push::payload::Subscription {
+                endpoint: endpoint.clone(),
+                p256dh: p256dh.clone(),
+                auth: auth.clone(),
+            };
+            if let Err(why) = candidate.keys() {
+                return (400, json_ct, json_bytes(&json!({"ok": false, "error": why})), false);
+            }
+
+            let sub = crate::db::PushSub {
+                endpoint_hash: crate::db::endpoint_hash(&endpoint),
+                endpoint,
+                p256dh,
+                auth,
+                node_id: app.cfg.node_id.clone(),
+                user_agent: ua,
+                created_ts: crate::db::now(),
+                last_delivered_ts: 0,
+            };
+            match crate::db::push_upsert(&app.cfg.db_path, &sub) {
+                Ok(()) => (200, json_ct, json_bytes(&json!({"ok": true, "id": sub.endpoint_hash})), false),
+                Err(e) => (500, json_ct, json_bytes(&json!({"ok": false, "error": e.to_string()})), false),
+            }
+        }
+
+        ("POST", _) if normalized == "/api/push/unsubscribe" => {
+            if !app.cfg.serve {
+                return (404, json_ct, json_bytes(&json!({"error": "not found"})), false);
+            }
+            let b: Value = serde_json::from_slice(&req.body).unwrap_or(json!({}));
+            // Two spellings accepted: the digest the list shows, or the endpoint itself, so the
+            // service worker can unsubscribe without first asking which id it has.
+            let id = match b.get("id").and_then(|v| v.as_str()) {
+                Some(id) => id.to_string(),
+                None => match b.get("endpoint").and_then(|v| v.as_str()) {
+                    Some(ep) => crate::db::endpoint_hash(ep),
+                    None => String::new(),
+                },
+            };
+            if id.is_empty() {
+                return (400, json_ct, json_bytes(&json!({"ok": false, "error": "id or endpoint required"})), false);
+            }
+            match crate::db::push_delete(&app.cfg.db_path, &id) {
+                Ok(_) => (200, json_ct, json_bytes(&json!({"ok": true})), false),
+                Err(e) => (500, json_ct, json_bytes(&json!({"ok": false, "error": e.to_string()})), false),
+            }
+        }
+
+        ("GET", _) if normalized == "/api/push/subscriptions" => {
+            if !app.cfg.serve {
+                return (404, json_ct, json_bytes(&json!({"error": "not found"})), false);
+            }
+            match crate::db::push_list(&app.cfg.db_path) {
+                Ok(subs) => {
+                    let items: Vec<Value> = subs
+                        .iter()
+                        .map(|s| {
+                            json!({
+                                "id": s.endpoint_hash,
+                                // The full endpoint is a capability URL; only the host is shown so
+                                // the operator can tell Apple from Google without copying a secret.
+                                "host": crate::push::vapid::origin_of(&s.endpoint).unwrap_or_default(),
+                                "node_id": s.node_id,
+                                "user_agent": s.user_agent,
+                                "created_ts": s.created_ts,
+                                "last_delivered_ts": s.last_delivered_ts,
+                            })
+                        })
+                        .collect();
+                    (
+                        200,
+                        json_ct,
+                        json_bytes(&json!({
+                            "ok": true,
+                            "items": items,
+                            // What the browser needs to subscribe, or null when the key is not yet
+                            // generated: the card shows instructions in that case.
+                            "public_key": push_public_key(&app),
+                        })),
+                        false,
+                    )
+                }
+                Err(e) => (500, json_ct, json_bytes(&json!({"ok": false, "error": e.to_string()})), false),
+            }
+        }
+
+        // ---- backup ----------------------------------------------------------------------
+        //
+        // Export and import only. The operator was explicit: no schedule, no cloud destination, a
+        // button in the GUI. An automatic writer of a secrets archive is a surface nobody asked for.
+        ("GET", _) if normalized == "/api/backup/export" => {
+            let mut extra: Vec<(String, std::path::PathBuf)> = Vec::new();
+            if let Some(p) = &app.cfg.path {
+                if p.exists() {
+                    let name = p
+                        .file_name()
+                        .map(|n| n.to_string_lossy().to_string())
+                        .unwrap_or_else(|| "config.toml".to_string());
+                    extra.push((name, p.clone()));
+                }
+            }
+            match crate::backup::build(&app.cfg.db_path, &extra) {
+                Ok(bytes) => {
+                    let stamp = crate::db::now();
+                    want_header(format!(
+                        "Content-Disposition: attachment; filename=\"observer-frog-backup-{stamp}.tar\""
+                    ));
+                    (200, "application/x-tar".to_string(), bytes, false)
+                }
+                Err(e) => (
+                    500,
+                    json_ct,
+                    json_bytes(&json!({"ok": false, "error": e})),
+                    false,
+                ),
+            }
+        }
+
+        ("POST", _) if normalized == "/api/backup/import" => {
+            if req.body.len() > MAX_BODY {
+                return (413, json_ct, json_bytes(&json!({"ok": false, "error": "body too large"})), false);
+            }
+            // The archive arrives as the raw body; the GUI has already asked the operator to
+            // confirm by typing the word, and that confirmation is a UI contract rather than
+            // something the server can verify — stated plainly in the handler's doc in the plan.
+            let entries = match crate::backup::parse(&req.body) {
+                Ok(e) => e,
+                Err(e) => return (400, json_ct, json_bytes(&json!({"ok": false, "error": e})), false),
+            };
+            let dir = app
+                .cfg
+                .db_path
+                .parent()
+                .map(|p| p.to_path_buf())
+                .unwrap_or_else(|| std::path::PathBuf::from("."));
+            match crate::backup::restore(&entries, &dir) {
+                Ok(written) => (
+                    200,
+                    json_ct,
+                    json_bytes(&json!({
+                        "ok": true,
+                        "files": written,
+                        // Honest: config, the database and the keys are all read at boot, so a
+                        // restore that claimed to take effect now would be lying.
+                        "restart_required": true,
+                    })),
+                    false,
+                ),
+                Err(e) => (400, json_ct, json_bytes(&json!({"ok": false, "error": e})), false),
+            }
+        }
+
         ("POST", _) if normalized == "/api/pair/decide" => {
             if req.body.len() > MAX_BODY {
                 return (413, json_ct, json_bytes(&json!({"ok": false, "error": "body too large"})), false);
@@ -2097,6 +2305,48 @@ mod tests {
         }
     }
 
+    /// A route added to the router but not to `DASHBOARD_ROUTES` passes every other test here:
+    /// they compare the list to a number and to `REPORTS_PORT_ROUTES`, never to the router.
+    ///
+    /// So this one reads `route()` itself, the way `db::tests::the_migration_ladder_ascends` reads
+    /// its own source. It is a source scan rather than a runtime check because there is no runtime
+    /// way to ask a `match` what it matches.
+    #[test]
+    fn every_route_in_the_router_is_classified() {
+        let src = include_str!("server.rs");
+        let start = src.find("fn route(").expect("route() must exist");
+        let body = &src[start..];
+
+        let mut in_router: Vec<String> = Vec::new();
+        let mut from = 0usize;
+        while let Some(i) = body[from..].find("\"/api/") {
+            let lit_start = from + i + 1; // skip the opening quote
+            let Some(close) = body[lit_start..].find('"') else { break };
+            let lit = &body[lit_start..lit_start + close];
+            // `/api/` alone is the auth gate's prefix check, not a route.
+            if lit != "/api/" && !in_router.iter().any(|r| r == lit) {
+                in_router.push(lit.to_string());
+            }
+            from = lit_start + close;
+        }
+
+        let mut missing: Vec<String> = in_router
+            .iter()
+            .filter(|r| !DASHBOARD_ROUTES.contains(&r.as_str()))
+            .cloned()
+            .collect();
+        missing.sort();
+        assert!(missing.is_empty(), "served but unclassified: {missing:?}");
+
+        let mut phantom: Vec<String> = DASHBOARD_ROUTES
+            .iter()
+            .filter(|r| !in_router.iter().any(|x| x == *r))
+            .map(|s| s.to_string())
+            .collect();
+        phantom.sort();
+        assert!(phantom.is_empty(), "listed but not served: {phantom:?}");
+    }
+
     #[test]
     fn the_admin_surface_is_enumerated_not_discovered() {
         // Every dashboard route is listed, and the two lists do not overlap by accident: /api/report
@@ -2108,8 +2358,13 @@ mod tests {
             .filter(|r| DASHBOARD_ROUTES.contains(r))
             .collect();
         assert_eq!(shared, vec!["/api/report", "/api/health"]);
-        // 32 after the SimpleX routes were removed.
-        assert_eq!(DASHBOARD_ROUTES.len(), 32, "a route was added; classify it deliberately");
+        // The constant is no longer the guard — `every_route_in_the_router_is_classified` scans the
+        // match arms themselves. This stays as a cheap smoke check on the literal.
+        assert_eq!(
+            DASHBOARD_ROUTES.len(),
+            37,
+            "a route was added; classify it deliberately"
+        );
 
         // Auth routes are on the dashboard and split into public and session-required. Setup is
         // public but refuses once a password exists; status and login are public; the rest need a
