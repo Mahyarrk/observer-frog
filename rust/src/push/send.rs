@@ -174,7 +174,10 @@ fn send_one(
             404 | 410 => Outcome::Gone,
             other => Outcome::Failed(format!("HTTP {other}")),
         },
-        Err(ureq::Error::Transport(t)) => Outcome::Failed(format!("transport: {t}")),
+        Err(ureq::Error::Transport(t)) => {
+            eprintln!("push transport error: {t}");
+            Outcome::Failed(format!("transport: {t}"))
+        }
     }
 }
 

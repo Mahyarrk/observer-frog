@@ -24,10 +24,13 @@ pub const QUEUE_DEPTH: usize = 8;
 /// device is unreachable, and the delivery thread should not sit on a dead phone.
 pub const PUSH_TIMEOUT_S: u64 = 4;
 
-/// The `sub` claim every push carries. The specification wants a contact URL and the services
-/// reject a bare address; it is a constant because a setting whose only job is to be well-formed is
-/// a setting nobody changes.
-pub const PUSH_SUBJECT: &str = "mailto:observer-frog@localhost";
+/// The `sub` claim every push carries — a contact the push service can hold the sender to.
+///
+/// This is a URL, not a `mailto:` with a made-up domain. Apple rejects `mailto:...@localhost` with
+/// `BadJwtToken`, which returned as a bare 403 and read like a key problem for long enough to be
+/// expensive. Both an https URL and a real mailbox address are accepted; a project page needs no
+/// personal address in a public repository, so this is the default.
+pub const PUSH_SUBJECT: &str = "https://github.com/Mahyarrk/observer-frog";
 
 pub const RATE_WINDOW_S: f64 = 60.0;
 pub const MAX_MESSAGES_PER_WINDOW: usize = 6;
