@@ -892,8 +892,9 @@ Shipped so far:
 published binaries.
 
 Next is 0.7.5: more services to watch, marked experimental because they are untested on the
-maintainer's machines. After that, 0.8.0 adds Windows, gated on a machine existing to test against,
-because Task Scheduler is not systemd and a claim without a machine under it is not a claim.
+maintainer's machines. The plan is in [PLAN-0.7.5.md](PLAN-0.7.5.md). After that, 0.8.0 adds Windows,
+gated on a machine existing to test against, because Task Scheduler is not systemd and a claim without
+a machine under it is not a claim.
 
 ### Deliberately not doing
 
