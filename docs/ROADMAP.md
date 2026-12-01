@@ -19,9 +19,42 @@ dependency, a moving part, or an attack surface needs a reason stronger than "it
 | 0.4 | Role switching as a live setting, pairing with operator approval, one stable unit name, service discovery and add-from-panel |
 | 0.5 | Operator sign-in, listener identity, TLS upload from Settings, scheme discovery for pairing |
 | 0.6 | Notification routes in Settings (ntfy and webhook), a dead man's switch, bounded poll interval |
-| 0.6.1 | Ubuntu 26.04 support, discovery merged with explicit services on every path, retention actually running |
+| 0.6.1 | Ubuntu 26.04 support, discovery merged with explicit services on every path, retention act
+| 0.6.2 | Telegram, through a BotFather bot |
+| 0.6.3 | SimpleX — **withdrawn**, built and then removed |
+| 0.6.4 | Thirty days of uptime, drawn from `hourly_rollup` |
+| 0.6.5 | SimpleX deleted entirely; routes reduced to ntfy, webhook and Telegram; a new service appears without a reload |
+| 0.6.6 | `install` writes a default config on a clean machine; the example config stopped probing software nobody has; the bind address became a three-way choice |
 
-0.6.1 is the current release. 142 tests, one source tree, macOS and two Linux distributions.
+**0.6.6 is the current release.** 179 tests, one source tree, macOS and two Linux distributions, and
+two published binaries — a Mach-O and a statically linked musl ELF.
+
+---
+
+## Where the code actually is
+
+Measured, not remembered, because this document had drifted a version and forty tests behind.
+
+| | |
+|---|---|
+| Rust | 13,709 lines across 24 modules |
+| Frontend | `index.html`, 5,574 lines, one file, no build step |
+| Service worker | `sw.js`, 58 lines, three listeners |
+| Tests | 179 |
+| Schema | v11 |
+| API routes | 32 dashboard routes, 2 shared with the reports port |
+| Release artefact | 3.0 MB Mach-O / 4.1 MB static ELF |
+
+Three things in `docs/CODE-MAP.md` are no longer true, and one is worth stating here because it is the
+kind of error that wastes an afternoon: **`/api/notify/test` is in `DASHBOARD_ROUTES`** (the list has
+32 entries and a test asserts that count), and the schema is **v11**, not v10. The map's line counts
+drifted the same way.
+
+The gap the map describes is real but narrower than it claims: the enumeration test compares
+`DASHBOARD_ROUTES` against a hardcoded `32` and against `REPORTS_PORT_ROUTES` — it never scans the
+match arms in `route()`. So a route added to the router without being added to the list still passes.
+The test protects a constant, not reality. Fixing it is one function and belongs in whichever version
+touches the router next.
 
 ---
 

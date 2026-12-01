@@ -10,12 +10,21 @@ The previous version made the software installable on a machine. This one makes 
 
 Three, all verified against the tree rather than recalled.
 
-**One: the shell is already a PWA.** `manifest.json` has `display: standalone`, `scope`, a theme
-colour and four icon entries. `sw.js` is a network-first shell cache with a versioned name
-(`observer-frog-shell-v82`) that already calls `skipWaiting()` and `clients.claim()`. So 0.7.0 is
-**push plus the install affordance**, not a PWA from scratch. What is missing is visible in one grep:
-`sw.js` has `install`, `activate` and `fetch` listeners and **no `push` or `notificationclick`
-listener at all**.
+**One: the shell is already a PWA, and more of it is served than I first credited.**
+`manifest.json` has `display: standalone`, `scope`, a theme colour and four icons; `sw.js` is a
+network-first shell cache with a versioned name that calls `skipWaiting()` and `clients.claim()`;
+`server.rs` already maps `/manifest.json`, `/sw.js`, `/icons/*`, `/favicon.ico` and the two
+`apple-touch-icon` paths that an iOS Home Screen install asks for. `index.html` already registers the
+worker, with a `/status/sw.js` fallback for a prefixed deploy.
+
+Two things are genuinely absent, confirmed by grep: **`sw.js` has no `push` and no
+`notificationclick` listener**, and `index.html` has no `pushManager`, no
+`beforeinstallprompt` and no permission call. So 0.7.0 is push plus the install affordance.
+
+One subtlety the code already contains: the worker is registered with **relative paths**
+(`sw.js`, `scope: './'`) and falls back to `/status/`. A push subscription is bound to the
+registration's scope, so the subscribe call must use the *same* registration rather than a literal
+string — otherwise a prefixed install subscribes against a scope the push handler never sees.
 
 **Two: the web-push crate does not fit this codebase.** The obvious dependency is `web-push` 0.11.0,
 and it is the wrong shape here on two counts:
@@ -113,10 +122,14 @@ code verifies with `p256`'s verifier using the public key. No network in this pa
 
 ### WP2: the table, and its lifecycle
 
-`push_subscriptions` in `db.rs`, schema version 12: endpoint digest (primary key), endpoint,
-`p256dh`, `auth`, node id, user agent, created timestamp, last-delivered timestamp. Plus
-`delete_subscription`, and the `410` path proven by a unit test that hands the delete function a
-canned response.
+`push_subscriptions` in `db.rs`, schema **v12** (current is v11). Columns: endpoint digest (primary
+key), endpoint, `p256dh`, `auth`, node id, user agent, created timestamp, last-delivered timestamp.
+
+It follows the existing ladder exactly, because there is only one way to add a table here: a new
+`if version < 12` block in `db::init`, `SCHEMA_VERSION` bumped, and **a test that climbs from v11** —
+the same shape every previous bump used. Plus `delete_subscription`, and the `410` path proven by a
+unit test that hands the delete function a canned response and asserts the row is gone, not that a
+retry was scheduled.
 
 ### WP3: subscribe, unsubscribe, and the list
 
@@ -125,25 +138,72 @@ Three routes on the dashboard listener, operator-gated like every other write:
 subscribe route validates the shape of `endpoint`, `keys.p256dh`, `keys.auth` before storing — a
 malformed subscription that is stored is a `500` on the next outage, at the worst possible moment.
 
-### WP4: the send path
+### WP4: the send path — and the blocking bug this version must fix first
 
-One function, `push::send(event)`, called from the same place the other sinks are called. It must not
-block the poller: a thread, a bounded queue, and a send timeout of 10 seconds — the same shape as the
-existing sink fan-out. Every failure is categorised: `Gone` deletes, `Refused` logs, `Timeout` logs
-and counts.
+Read before writing any push code. This is the finding that changed the shape of the whole version.
+
+**`Notifier::flush()` calls `deliver()` inline, and `flush()` is called from the poller thread.**
+`runtime.rs:208-212`:
+
+```rust
+if let Some(n) = app.notifier.lock().unwrap().as_mut() {
+    n.submit(&changes);
+    n.flush(None);          // outside any thread of its own
+}
+```
+
+`deliver()` iterates sinks and each sender gets `agent_for_timeout(.., 6s)`. So today, with three
+routes configured and a network that black-holes rather than refuses, one wave can spend **18 seconds
+sending** before the next wave is even scheduled — against a `poll_interval` floor of 15 seconds. The
+notifier holds a `Mutex` for the whole of it, so the dashboard's `/api/notify/test` blocks behind an
+outage too.
+
+Push makes this materially worse, not marginally: a fan-out to *k* subscribed devices is *k* more
+requests on the same thread, and iOS subscriptions expire quietly and get retried. A phone-heavy
+install would be the first configuration where an outage harvest (many services dying at once, one
+message each) plus a slow push service stalls the poller long enough to be seen as missed waves.
+
+So WP4 has a **prerequisite**, and it is deliberately first:
+
+**WP4a — take delivery off the poll thread.** A single sender thread with a bounded channel, and
+`flush()` hands it the event list instead of delivering it. `deliver()` keeps its exact semantics
+(iterate, collect, one failure never suppresses another); only its *caller* changes. The channel is
+bounded so a wedged sink cannot grow memory without limit, and a full channel drops with a counter
+rather than blocking the poller — the same reasoning as the existing `dropped` counter on the wave
+path. This is measured before and after: a synthetic black-holed sink and a stopwatch on wave
+completion.
+
+Then WP4b: `push::send(event)` as one more sink, same shape as `publish_ntfy`. Failures are
+categorised: `Gone` deletes the row, `Refused` logs, `Timeout` logs and counts. Nothing here invents a
+new delivery model — it joins the one WP4a just made honest.
 
 ### WP5: the service worker listeners
 
+`sw.js` carries four written invariants that the new code must not break: network-first shell,
+network-ONLY for `/api/*`, every `caches.match` awaited, and a versioned cache name with old caches
+deleted on activate. Adding listeners does not touch any of them, but the cache name must be bumped
+(`observer-frog-shell-v82` → `v83`) or the new worker never activates on an installed device — the
+same trap that makes every frontend change need a rebuild.
+
 `push` → `showNotification` with the alert's title and body, plus an action. `notificationclick` →
-focus an existing client if one exists, otherwise `openWindow` at the service. Both must survive the
-shell cache being cold, so neither uses the cache.
+focus an existing client via `clients.matchAll` if one exists, otherwise `openWindow` at the service.
+Neither touches the cache, so both survive a cold shell — which matters because a push often arrives
+when the app has not been opened in days.
 
 ### WP6: Settings → Notifications → Push
 
-A card with: the public key (copyable), the device list with a remove button each, a test button that
-proves delivery, and the sentence about what push cannot do — it cannot report the head being down,
-so ntfy or Telegram must stay on. The card is hidden entirely when the listener is not on TLS,
-because web push requires a secure context and a button that cannot work is a lie.
+A card inside the existing `data-panel="notify"` panel — there are six panels (`node`, `services`,
+`access`, `notify`, `proxy`, `pairing`); this adds no seventh.
+
+Contents: the public key (copyable), the device list with a remove button each, a test button that
+proves delivery, and the sentence about what push cannot do — a head that is down sends no push, so
+ntfy or Telegram must stay on.
+
+The card is hidden when the listener is not on TLS. That state is already available and needs no new
+plumbing: `App.tls_enabled` is an `AtomicBool` set by `listen()` once it learns the transport, and it
+is what the session cookie's `Secure` flag already reads. The push card reads the same flag rather
+than inferring from the bind address, because a listener on `0.0.0.0` may or may not have a
+certificate.
 
 ### WP7: the install view
 
@@ -160,10 +220,19 @@ list gains nothing — nothing here was previously refused.
 
 ## Order and shape
 
-WP1 and WP2 in parallel; WP3 depends on WP2; WP4 depends on WP1 and WP3; WP5 depends on WP4;
-WP6 and WP7 depend on WP5; WP8 last. Nothing ships until a real iPhone and a real Android device
-have each received an alert with the app closed — the same evidence standard as 0.6.4's graphs,
-which were not called shipped until the rollup rendered on the real screen.
+**WP4a first, on its own commit**, because it is a correctness fix that stands alone and should be
+provable without any push code in the tree. Then WP1 and WP2 in parallel; WP3 depends on WP2; WP4b
+depends on WP1, WP3 and WP4a; WP5 depends on WP4b; WP6 and WP7 depend on WP5; WP8 last.
+
+Two things are deliberately ordered against each other. WP4a is a behaviour change to a path that
+already works — if it lands the same day as the first push code and something regresses, nobody will
+know which change did it. And WP7 (the install view) depends on WP5, not on WP6, so a device can be
+installed and receiving push before the operator-facing card exists. That is the right order: the
+card is a convenience, delivery is the product.
+
+Nothing ships until a real iPhone and a real Android device have each received an alert with the app
+closed — the same evidence standard as 0.6.4's graphs, which were not called shipped until the rollup
+rendered on the real screen.
 
 ## Done when
 
@@ -177,7 +246,11 @@ which were not called shipped until the rollup rendered on the real screen.
   against the first still delivers — proven, not reasoned.
 - `notify.rs`'s sink fan-out is unchanged in behaviour; push is one more sink, and the existing
   ntfy/webhook/Telegram tests still pass unmodified.
-- Both release binaries still build: `x86_64-unknown-linux-musl` statically, with no openssl linkage.
+- A black-holed sink no longer delays a wave: measured, with the poller's own elapsed time before and
+  after WP4a.
+- Both release binaries still build with zero warnings, and the musl artefact is still
+  `statically linked` with no openssl linkage.
+- The route-enumeration test fails if a route is added to `route()` without being classified.
 
 ## The gate this version must not fail
 
@@ -185,6 +258,17 @@ The Linux asset is currently `static-pie linked`. `ece`'s default feature would 
 silently make the binary depend on a system library, which would be discovered by a user, not by CI.
 The build check is therefore part of "done": `ldd` on the musl artefact must still say `statically
 linked`.
+
+The second gate is the one that catches this version's own new surface. `route()` gains four push
+routes, and the only test guarding the route list compares it to a hardcoded `32` and to
+`REPORTS_PORT_ROUTES` — it never looks at the router. Adding the four routes *and* bumping the
+constant keeps the test green while proving nothing. So WP3 includes the one small fix the CODE-MAP
+already recommends: make the test scan the actual match arms and assert set equality with
+`DASHBOARD_ROUTES`. Cheap, and it turns the constant into a check.
+
+Third, and cheapest of all: `cargo build --release` must stay at **zero warnings** on both targets.
+The musl build caught a deprecated `libc::time_t` that the gnu build never showed, so "no warnings" is
+a claim about two targets or it is not a claim.
 
 ## Not in this version
 
