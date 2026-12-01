@@ -2722,7 +2722,7 @@
       const API_BASE = (window.location.pathname.replace(/\/$/, '') || '');
       // Bump on every shell change. Declared before first use: a `const` referenced above its
       // declaration throws a TDZ error and takes the whole script down (it did).
-      const BUILD = 'of-83';
+      const BUILD = 'of-84';
       // Show the address actually in use, not a baked-in host.
       (function () {
         const el = document.getElementById('brand-url');
@@ -4492,6 +4492,29 @@
             </div>
             <p class="settings-hint">${route.hint}</p>
           </div>`;
+      }
+
+      // A tiny JSON helper, because the push and backup handlers need the same four lines
+      // repeatedly: relative path, same-origin credentials, JSON in, JSON out, and never throw.
+      // Paths are relative on purpose — the rest of the page works at / and behind /status/.
+      async function api(path, opts) {
+        const o = opts || {};
+        const init = { credentials: 'same-origin', cache: 'no-store' };
+        if (o.method) init.method = o.method;
+        if (o.body !== undefined) {
+          init.headers = { 'Content-Type': 'application/json' };
+          init.body = JSON.stringify(o.body);
+        }
+        try {
+          const r = await fetch(path, init);
+          const text = await r.text();
+          let d = {};
+          try { d = text ? JSON.parse(text) : {}; } catch (_) { d = { error: text.slice(0, 120) }; }
+          if (!r.ok && d.ok === undefined) d.ok = false;
+          return d;
+        } catch (e) {
+          return { ok: false, error: String(e && e.message ? e.message : e) };
+        }
       }
 
       // ---- Push (web push to an installed app) ----------------------------------------------
