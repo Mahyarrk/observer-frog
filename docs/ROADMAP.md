@@ -50,11 +50,11 @@ kind of error that wastes an afternoon: **`/api/notify/test` is in `DASHBOARD_RO
 32 entries and a test asserts that count), and the schema is **v11**, not v10. The map's line counts
 drifted the same way.
 
-The gap the map describes is real but narrower than it claims: the enumeration test compares
-`DASHBOARD_ROUTES` against a hardcoded `32` and against `REPORTS_PORT_ROUTES` — it never scans the
-match arms in `route()`. So a route added to the router without being added to the list still passes.
-The test protects a constant, not reality. Fixing it is one function and belongs in whichever version
-touches the router next.
+The gap the map describes is real but narrower than it claims. Verified by extracting every route
+literal from `route()`: the router serves exactly the 32 listed paths, with nothing listed that it does
+not serve. So there is no drift — but the test that is supposed to catch drift compares
+`DASHBOARD_ROUTES` against a hardcoded `32` and against `REPORTS_PORT_ROUTES`, and never scans the
+match arms. It protects a constant, not reality. 0.7.0 touches the router, so 0.7.0 fixes it.
 
 ---
 
@@ -182,95 +182,67 @@ The detailed plan now lives in [PLAN-0.6.2-0.6.5.md](PLAN-0.6.2-0.6.5.md). The v
 | 0.6.4 | Thirty days of uptime, drawn from `hourly_rollup` | **shipped** |
 | 0.6.5 | Cleanup | **shipped — SimpleX removed entirely, the notification routes reduced to ntfy, webhook and Telegram, and a newly added service now appears without a page reload** |
 | 0.6.6 | Install path | **shipped — `install` writes a default config instead of refusing on a clean machine, the example config no longer probes software you may not have, and the dashboard bind address is a three-way choice in Settings** |
-| 0.7.0 | PWA install and web push on **iOS and Android** | not started |
+| 0.7.0 | PWA install and web push on **iOS and Android** | **finalised** — plan closed, nine work packages, implementation not started |
 | 0.7.5 | Windows, gated on a machine actually existing | not started |
 
 That document opens with fourteen rules that every channel must satisfy — the contract ntfy already
 meets. The point of the next two versions is that they arrive without teaching the codebase a second
 way to notify.
 
-**0.7.0 now has a detailed plan: [PLAN-0.7.0.md](PLAN-0.7.0.md)** — eight work packages, and the
-three decisions that were open above are settled there: `ece` (features off) plus `p256` rather than
-the async `web-push` crate; the VAPID key as a 0600 file beside the database, following the
-precedent `tls-key.pem` already set; and push sitting *beside* ntfy because a head that is down sends
-no push.
+**0.7.0 is finalised: [PLAN-0.7.0.md](PLAN-0.7.0.md)** — nine work packages, no open decisions left.
+The decisions the earlier draft left hanging are settled there: `ece` (features off) plus `p256`
+rather than the async `web-push` crate; the VAPID key as a 0600 file beside the database, following
+the precedent `tls-key.pem` already set; and push sitting *beside* ntfy because a head that is down
+sends no push.
+
+Reading the send path for this version turned up a defect that predates it: notification delivery runs
+**inline on the poller thread**, so three routes against a network that black-holes can spend longer
+sending than the shortest poll interval allows. Push multiplies that by the number of devices. It is
+the first package in the plan, on its own commit, because it is a correctness fix that stands alone
+and should be provable before any push code exists.
 
 A fourth machine is not scheduled: three tails share one head today and nothing in the code counts
 machines.
 
 ---
 
-## 0.7.0: installable on a phone, and push that arrives
+## 0.7.0: installable on a phone, and push that arrives (finalised, not started)
 
-**Windows moved to 0.7.5** so this version can be one thing: making the dashboard a real app on the
-two phone platforms the operator actually carries, with notifications that arrive when the app is
-closed.
+**Windows moved to 0.7.5** so this version can be one thing: the dashboard as a real app on the two
+phone platforms the operator actually carries, with notifications that arrive when the app is closed.
 
-### What already exists, so the scope is honest
+Most of a PWA is already built and served — `manifest.json` with `scope` and maskable icons, a
+versioned service worker registered from a prefixed-deploy-safe path, and every icon path iOS asks for
+on install. What is missing is push: no VAPID key, no subscription table, no `push` or
+`notificationclick` listener, no subscribe button. So the version is **push plus the install
+affordance**, not a PWA from scratch.
 
-| Piece | State today |
-|---|---|
-| `manifest.json` | present: name, `display: standalone`, icons 192/512 plus maskable |
-| `sw.js` | present: network-first shell cache, network-only `/api/*`, versioned cache |
-| Install prompt | none — the operator installs from the browser menu by hand |
-| Push | **nothing**: no VAPID, no subscription table, no `push` listener |
-| TLS | already served by the head (`tls_cert`/`tls_key` in config), which is what makes push possible at all |
+Three constraints are not cosmetic and they are what the code is shaped around:
 
-So 0.7.0 is **push plus the install affordance**, not a PWA from scratch.
+- **iOS cannot receive push from a Safari tab at all.** Only from a Home Screen install, only over a
+  trusted HTTPS certificate, and only from a permission prompt raised by a user gesture. An
+  uninstalled iOS visit must therefore be *told how to install*, not offered a button that cannot work.
+- **Android can, but is only reliable once installed**, and it is the platform that fires
+  `beforeinstallprompt`. So the install affordance is API-driven on one platform and instructions-only
+  on the other, chosen by what the browser reports rather than by user agent.
+- **Push is not a dead-man's-switch channel.** A push is sent by the head; a head that is down sends
+  nothing. ntfy and Telegram stay, because they are the channels that survive the head.
 
-### Scope
-
-- **VAPID key pair**, generated by the head, stored beside the database, exposed once for backup.
-  Editable from Settings; a restore must keep existing subscriptions valid.
-- **A `push_subscriptions` table** keyed by endpoint digest, with node, user agent and creation time.
-  One row per device, not per session: a subscription is a device's standing permission.
-- **Subscribe/unsubscribe endpoints**, operator-gated like every other write, plus a `push` and
-  `notificationclick` handler in the service worker.
-- **An installed-app path**. The manifest is already correct; what is missing is telling the
-  operator *how* to install it — Android shows an in-app prompt the page can trigger, iOS requires
-  Share → Add to Home Screen with no API. Two different instructions, so the UI must know which.
-- **A test button that proves delivery**, not just submission: enqueue, wait for the push service
-  to accept it, and report the real failure when there is one.
-
-### The platform difference that shapes the code
-
-These are not cosmetic differences and they change what "done" means:
-
-- **iOS**: push works **only** when the site is installed to the Home Screen, **only** over HTTPS
-  with a trusted certificate, and the permission prompt may only be raised from a user gesture.
-  An uninstalled iOS Safari tab cannot receive push at all. So on iOS the UI must first detect
-  "not installed" and explain the Add-to-Home-Screen step instead of offering a button that cannot
-  work.
-- **Android**: Chrome delivers push to an ordinary tab, but the notification is only *reliable*
-  once installed — an uninstalled site loses its subscription more readily and cannot show a badge.
-  Android also honours `beforeinstallprompt`, which iOS never fires, so the install affordance is
-  API-driven on one platform and instructions-only on the other.
-- **Both**: subscriptions expire and rotate. A `410 Gone` or `404` from the push service means the
-  row is dead and must be deleted, never retried.
+That third point is the one most likely to be got wrong by a future version, so it is a decision in the
+plan rather than a note here.
 
 ### Done when
 
-- A subscription on a real iPhone (installed to the Home Screen) and a real Android device each
-  receive an alert **with the app closed**.
-- On iOS, an uninstalled visit explains installation rather than offering a dead button.
-- A revoked subscription is deleted on the first `410`/`404`, not retried.
-- The VAPID private key can be backed up and restored, and a restored key keeps existing
-  subscriptions working — proven by restoring into a second database and delivering.
-- An action button in the notification opens the dashboard at the affected service.
+A real iPhone (installed) and a real Android device each receive an alert with the app closed; an
+uninstalled iOS visit explains installation instead of offering a dead button; a `410` deletes a
+subscription rather than retrying it; and the VAPID key backs up and restores into a second database
+with an existing subscription still delivering.
 
-### Open decisions this version must settle
-
-1. **Web-push crate or in-tree VAPID + payload encryption.** The encryption (RFC 8291, aes128gcm)
-   is nontrivial to hand-roll and easy to get subtly wrong; the `web-push` crate is small. Lean
-   toward the crate and record why.
-2. **Where the VAPID key lives.** Beside the database is the obvious answer; the question is whether
-   it is a file, a `settings` row, or both with the file winning. It must be restorable.
-3. **Whether push replaces ntfy or sits beside it.** Push cannot serve a head that is down — a push
-   needs the head to send it. So push is **not** a head-death channel, and ntfy/Telegram stay.
-
-Telegram and the graphs shipped in 0.6.2 through 0.6.4; see the plan linked above. Ubuntu's
-reboot test, the last open item from 0.6.1, is proven: the observer started 29 seconds after boot
-with no login sessions.
+**The detail lives in [PLAN-0.7.0.md](PLAN-0.7.0.md)** and is not repeated here — the last two times
+this roadmap carried its own copy of a version's scope it drifted a version and forty tests behind the
+code. Nine work packages, no open decisions, and one defect found while reading the send path: delivery
+runs inline on the poller thread, so a black-holed network can stall a wave. That fix is the first
+package and it ships on its own commit, before any push code exists.
 
 ---
 
@@ -309,7 +281,8 @@ Recorded here so a later version answers them deliberately:
 1. **Platform breadth.** Windows is scheduled as **0.7.5** on its own, because it needs more than a
    trivial service definition (Task Scheduler is not systemd) and it is gated on a machine actually
    existing to test against. It does not delay 0.7.0.
-2. **Graph granularity.** Per-service first, or per-node first.
+2. **Graph granularity.** Per-service first, or per-node first. Not a 0.7.0 question — 0.7.0 touches
+   notifications, not charts.
 3. ~~**Push client.**~~ **Settled in 0.7.0.** The `web-push` crate is async and pins `hyper` 0.14;
    this program has no runtime and would be adopting one for a single feature. `ece` with
    `default-features = false` plus `p256` keeps the static musl build honest.
