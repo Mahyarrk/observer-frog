@@ -2722,7 +2722,7 @@
       const API_BASE = (window.location.pathname.replace(/\/$/, '') || '');
       // Bump on every shell change. Declared before first use: a `const` referenced above its
       // declaration throws a TDZ error and takes the whole script down (it did).
-      const BUILD = 'of-86';
+      const BUILD = 'of-87';
       // Show the address actually in use, not a baked-in host.
       (function () {
         const el = document.getElementById('brand-url');
@@ -4653,20 +4653,25 @@
         const localNote = document.getElementById('push-note-local');
         localNote.textContent = '';
         if (!pushState.publicKey) {
-          // Re-fetch so the reason is current, then say it. The old message named a fact ("no key")
-          // without its cause, which is what made this look like a browser fault.
+          // The card may have been drawn before the key arrived, so re-fetch — but USE the answer.
+          // Re-fetching only to print a complaint was the bug: the server returned a perfectly good
+          // key and this branch still reported that it had not, because nothing read the response.
           const again = await api('/api/push/subscriptions');
           if (again && again.needs_login) {
-            // Already redirected by api(); say nothing into a hidden panel.
-            return;
-          } else if (again && again.key_error) {
-            localNote.textContent = 'The head could not create a push key: ' + again.key_error;
-          } else if (again && !again.ok) {
-            localNote.textContent = 'Could not reach the head: ' + ((again && again.error) || 'no answer');
-          } else {
-            localNote.textContent = 'This head has not generated a push key yet. Reload the page and try again.';
+            return;   // already sent to the login screen
           }
-          return;
+          if (again && again.public_key) {
+            pushState.publicKey = again.public_key;
+          } else {
+            if (again && again.key_error) {
+              localNote.textContent = 'The head could not create a push key: ' + again.key_error;
+            } else if (again && !again.ok) {
+              localNote.textContent = 'Could not reach the head: ' + ((again && again.error) || 'no answer');
+            } else {
+              localNote.textContent = 'This head has not generated a push key yet. Reload the page and try again.';
+            }
+            return;
+          }
         }
         const reg = await navigator.serviceWorker.getRegistration();
         if (!reg) {
