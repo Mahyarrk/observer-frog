@@ -40,7 +40,13 @@ pub struct Message<'a> {
     pub body: &'a str,
     pub url: &'a str,
     /// A stable tag so a phone replaces a repeated alert instead of stacking them.
+    ///
+    /// Must be per-service and per-direction. Using the first tag — which is the emoji marker,
+    /// the same string for every outage — made an outage and a recovery collide into one slot, so
+    /// the phone showed whichever arrived second.
     pub tag: &'a str,
+    /// An outage is worth waking a phone for; a recovery is not.
+    pub urgent: bool,
 }
 
 /// Send to every subscription. Returns one outcome per device, in list order.
@@ -77,7 +83,7 @@ pub fn send_all(
 
     let mut out = Vec::with_capacity(subs.len());
     for sub in subs {
-        let outcome = send_one(&key, &sub, body.as_bytes(), subject, timeout);
+        let outcome = send_one(&key, &sub, body.as_bytes(), subject, msg.urgent, timeout);
         // A gone endpoint is removed here rather than by the caller, so the decision cannot be
         // forgotten at one of two call sites.
         if matches!(outcome, Outcome::Gone) {
@@ -96,6 +102,7 @@ fn send_one(
     sub: &crate::db::PushSub,
     body: &[u8],
     subject: &str,
+    urgent: bool,
     timeout: std::time::Duration,
 ) -> Outcome {
     let subscription = crate::push::payload::Subscription {
@@ -156,6 +163,12 @@ fn send_one(
         .set("Content-Type", "application/octet-stream")
         // A push TTL of an hour: long enough that a phone coming online shortly after an outage
         // still learns about it, short enough that yesterday's alert is not delivered today.
+        // RFC 8030 urgency. Without it iOS treats every push as `normal` and may hold it for
+        // minutes — which looks exactly like a lost notification, and was: the down alert and the
+        // recovery alert arrived together, a minute after the outage began.
+        //
+        // `high` for an outage (the operator wants to know now), `normal` for everything else.
+        .set("Urgency", if urgent { "high" } else { "normal" })
         .set("TTL", "3600")
         .send_bytes(body_for_send(&encrypted));
 
@@ -231,7 +244,7 @@ mod tests {
         crate::db::init(&db).unwrap();
         let out = send_all(
             &db,
-            &Message { title: "t", body: "b", url: "http://lan/", tag: "t" },
+            &Message { title: "t", body: "b", url: "http://lan/", tag: "t", urgent: false },
             "mailto:op@example.test",
             std::time::Duration::from_secs(1),
         );
@@ -245,6 +258,7 @@ mod tests {
             body: "card 3 red",
             url: "https://192.0.2.1:8770/",
             tag: "nginx",
+            urgent: true,
         };
         let body = serde_json::json!({
             "title": msg.title, "body": msg.body, "url": msg.url, "tag": msg.tag,
