@@ -132,6 +132,41 @@ ones, because the cases that most need a message are the cases where the head is
 token environment variable does not travel: it names a variable on the head, and the same name on
 another machine is either absent or a different secret.
 
+## Web push
+
+Three decisions that are not obvious, and each cost real time to establish.
+
+**`ece` is a protocol shell with no cryptography of its own.** With `default-features = false` its
+`autoinit_crypto()` is an empty function and the first `encrypt()` panics with *"cryptographer not
+initialized"*. A build succeeds and `ldd` reports a static binary, so the failure is invisible until a
+real alert is sent. `src/push/backend.rs` is the missing `Cryptographer`: P-256 ECDH, HKDF-SHA256 and
+AES-128-GCM from `p256`, `hkdf`, `sha2` and `aes-gcm`, no openssl and no ring. **The test that matters
+is an executed encrypt→decrypt round trip**, not a compile.
+
+**Push is not a sink.** A sink is an address the operator types in; a subscription is a device that
+asked to be told. Push therefore has no config block, no `kind` in the config file, and no entry in
+the notification route cards. It is delivered in `deliver_one` when subscriptions exist and is silent
+when there are none. Head-only: a tail has no key and no rows worth sending.
+
+**A dead endpoint is deleted, a broken one is not.** `410` and `404` mean the subscription no longer
+exists — the row goes, immediately, because retrying burns the push service's patience for an endpoint
+that will never work. `401`, `403`, `429`, `500` and transport failures keep the row: deleting a device
+because a server had a bad minute is how a phone stops being notified without anyone noticing.
+
+**The notification link is the LAN URL, always.** It is not probed for reachability and not swapped
+for a tunnel address. A link that sometimes works is worse than one that is predictably wrong away
+from home, and a wrong guess is indistinguishable from a dead service.
+
+## Backup
+
+The export is a plain ustar written in `src/backup.rs` — no compression dependency for five small
+files. The database member is a `VACUUM INTO` snapshot, because a plain copy can catch a half-applied
+transaction. Restoration fails closed: no `status.db` is refused, a newer schema is refused, a member
+with a path or a non-regular type is refused; only then is the current database copied to
+`status.db.pre-import` and the members written through temp names and renames. Nothing is scheduled:
+the file holds the password hash, the session secret and three private keys, so it is a credential and
+is written only when a person presses the button.
+
 ## Payload contract
 
 Measured from a running instance, not invented. Epochs are absolute seconds (`int`).

@@ -322,6 +322,91 @@ worst case is five missed pings.
 head. If your head is the only machine and ntfy runs on the same box, nothing will tell you the
 process died. That is stated on the tab rather than left to be discovered.
 
+## Installing it on a phone, and push
+
+The dashboard is a web app: a manifest, a service worker, and every icon a Home Screen asks for. It
+can be installed on both phones, and once installed it can receive notifications **while closed**.
+
+### Installing
+
+| | Android (Chrome) | iOS (Safari) |
+|---|---|---|
+| How | the browser offers "Install app", or menu → Add to Home screen | Share → **Add to Home Screen** |
+| Then | open it from the launcher | open it from the Home Screen |
+| Reaches | the same dashboard, offline shell included | the same dashboard |
+
+On iOS there is no in-app install button, because iOS fires no event to hang one on. That is the
+platform, not a gap here.
+
+### Why install matters more on iOS
+
+**An iOS Safari tab cannot receive a notification at all.** Only an app on the Home Screen can. So the
+Push card shows the install steps instead of a button until it detects it is running standalone. On
+Android a plain tab can subscribe, though installing is still recommended: an uninstalled site loses
+its subscription more readily.
+
+### Turning push on
+
+Settings → Notifications → **Push to this phone** → *Enable notifications*. This:
+
+1. asks the browser for permission, from the click (both platforms require a gesture);
+2. subscribes through the service worker, using the key the head generated on first use;
+3. posts the subscription to the head, which validates the endpoint and both keys before storing it.
+
+**Send a test** publishes through the real send path. A success means the push service accepted the
+message; nothing on this side can confirm the phone showed it, and the answer says so rather than
+claiming "delivered". The device list shows when each device was last reached, which is the only
+evidence a subscription is still alive at the push service.
+
+### What push cannot do
+
+**Push cannot report the head being down.** A push is sent *by* the head. If the head dies, nothing
+sends. That is what the dead man's switch and ntfy or Telegram are for, and why push sits beside them
+rather than replacing them. Turn both on.
+
+**A notification's link is the LAN address.** It is the URL this dashboard serves and it is not
+adjusted for where the phone happens to be: at home a tap opens the service, away from home it will
+not resolve unless a tunnel is up. Predictable beats clever, and a link that sometimes works is worse
+than one that always points at the same place.
+
+### The certificate
+
+Push requires HTTPS with a certificate the phone trusts. Both phones must trust the CA that signed
+this head's certificate — on iOS, install the root profile and enable it under *Certificate Trust
+Settings*; on Android, *Install a certificate → CA certificate*. Web Push refuses an untrusted
+certificate, and the error it gives looks like a broken key, so check the certificate first.
+
+## Backup and restore
+
+Settings → **Backup**. Two buttons and no schedule, deliberately: this file contains the password
+hash, the session secret, alert tokens, the TLS private key and the push key. **It is a password.**
+Anyone holding it can take this machine's place, so it is never written automatically and never sent
+anywhere.
+
+*Download a backup* produces one `.tar` holding:
+
+| member | why |
+|---|---|
+| `config.toml` | role, bind, services, alert routes |
+| `status.db` | password, session secret, Telegram token, node names, ignored services, push subscriptions |
+| `tls-cert.pem`, `tls-key.pem` | so every phone does not have to trust a new certificate |
+| `vapid.pem` | losing it invalidates every push subscription |
+| `token` | a tail's bearer token, if this machine has one |
+
+Uptime history is **not** included. A restore brings back identity and configuration; nine megabytes
+of somebody else's curve is not configuration, and including it is how backups stop being taken.
+
+*Restore* refuses in this order, before writing anything:
+
+1. an archive with no `status.db`;
+2. a schema newer than this binary understands;
+3. a member with a path in its name, or one that is not a regular file.
+
+Then it copies the current database to `status.db.pre-import`, writes every member through a temp
+name and a rename, and asks for a restart — the config, the database and the keys are all read at
+boot, so a restore that claimed to take effect immediately would be lying. Key files are written
+`0600` regardless of what the archive claims.
+
 ## How long the record lasts
 
 Per-check rows are kept for **24 hours** and hourly counters for **30 days**. The head prunes
@@ -363,6 +448,11 @@ surprise you. The catalog is a curated list, not a discovery engine.
 | `/api/settings` | read or change role, interval, autostart |
 | `/api/autostart` | read or set the boot service |
 | `/api/report` | a tail posts here; bearer token required |
+| `/api/push/subscribe` | POST a browser `PushSubscription`; validated before it is stored |
+| `/api/push/unsubscribe` | POST `{id}` or `{endpoint}` |
+| `/api/push/subscriptions` | the subscribed devices and the VAPID public key |
+| `/api/backup/export` | GET a tar of this install |
+| `/api/backup/import` | POST a tar back; refuses a newer schema and keeps `status.db.pre-import` |
 
 Pairing routes are unauthenticated on purpose: the token is not a credential until someone
 approves it. Anything else on the LAN can create a pending request, and only a click on the head
