@@ -552,6 +552,8 @@ fn static_file(path: &str) -> Option<(&'static str, &'static str)> {
             ("icons/icon-180.png", "image/png")
         }
         "/icons/icon-192.png" => ("icons/icon-192.png", "image/png"),
+        "/icons/icon-192-maskable.png" => ("icons/icon-192-maskable.png", "image/png"),
+        "/icons/icon-512-maskable.png" => ("icons/icon-512-maskable.png", "image/png"),
         "/icons/icon-512.png" => ("icons/icon-512.png", "image/png"),
         _ => return None,
     };
@@ -567,6 +569,12 @@ fn embedded(name: &str) -> Option<&'static [u8]> {
         "icons/icon-180.png" => include_bytes!("../../icons/icon-180.png").as_slice(),
         "icons/icon-192.png" => include_bytes!("../../icons/icon-192.png").as_slice(),
         "icons/icon-512.png" => include_bytes!("../../icons/icon-512.png").as_slice(),
+        "icons/icon-192-maskable.png" => {
+            include_bytes!("../../icons/icon-192-maskable.png").as_slice()
+        }
+        "icons/icon-512-maskable.png" => {
+            include_bytes!("../../icons/icon-512-maskable.png").as_slice()
+        }
         _ => return None,
     })
 }
