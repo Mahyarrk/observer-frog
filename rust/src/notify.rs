@@ -97,10 +97,10 @@ pub fn events_from_changes(changes: &[Change], dashboard_url: &str, db_path: Opt
         let count = silent.len();
         let label = device_of(db_path, node);
         events.push(Event {
-            title: format!("node {node} stopped reporting"),
+            title: format!("{label} stopped reporting"),
             head: String::new(),
             message: format!(
-                "{count} service(s) marked unavailable\nnode {node} · no report within {} intervals",
+                "{count} service(s) marked unavailable\n{label} · no report within {} intervals",
                 crate::silence::SILENCE_INTERVALS
             ),
             priority: PRIORITY_OUTAGE,
@@ -118,9 +118,9 @@ pub fn events_from_changes(changes: &[Change], dashboard_url: &str, db_path: Opt
         let node = &back[0].node_id;
         let label = device_of(db_path, node);
         events.push(Event {
-            title: format!("node {node} is reporting again"),
+            title: format!("{label} is reporting again"),
             head: String::new(),
-            message: format!("{} service(s) recovered on node {node}", back.len()),
+            message: format!("{} service(s) recovered on {label}", back.len()),
             priority: PRIORITY_RECOVERY,
             tags: vec!["white_check_mark".into(), node.clone()],
             click: dashboard_url.to_string(),
