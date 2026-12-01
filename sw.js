@@ -2,7 +2,12 @@
 // Invariants (F10, F16): network-first shell, network-ONLY /api/*, every caches.match awaited,
 // versioned cache name with old caches deleted on activate.
 // Paths are relative so the app works at / and behind a /status/ prefix alike.
-const CACHE_NAME = 'observer-frog-shell-v82';
+//
+// Web push (0.7.0) adds two listeners and touches none of the above. Both are deliberately
+// cache-free: a push often arrives when the app has not been opened in days, so the shell cache may
+// be empty or stale, and neither handler needs a page to work. The cache name is bumped so an
+// installed device actually activates this worker.
+const CACHE_NAME = 'observer-frog-shell-v83';
 const SHELL = ['./', './index.html'];
 
 self.addEventListener('install', (event) => {
@@ -54,5 +59,61 @@ self.addEventListener('fetch', (event) => {
         }
         return new Response('Offline', { status: 503, headers: { 'Content-Type': 'text/plain' } });
       })
+  );
+});
+
+// An alert arrives as JSON: { title, body, url, tag }.
+//
+// `tag` is what makes a repeated outage replace its predecessor instead of stacking. `renotify` is
+// false on purpose: a phone that has already been told once should not buzz again for the same
+// service while the operator is asleep.
+self.addEventListener('push', (event) => {
+  let payload = {};
+  try {
+    payload = event.data ? event.data.json() : {};
+  } catch (_) {
+    // A push with no body, or one that is not JSON, is still worth showing: it means the head has
+    // something to say and only the envelope failed.
+    payload = { title: 'Observer Frog', body: 'An alert arrived without content.' };
+  }
+
+  const title = payload.title || 'Observer Frog';
+  const options = {
+    body: payload.body || '',
+    tag: payload.tag || 'observer-frog',
+    renotify: false,
+    data: { url: payload.url || './' },
+    icon: './icons/icon-192.png',
+    badge: './icons/icon-32.png',
+    // iOS ignores `actions`; Android shows one button. The click itself opens the service either
+    // way, because a notification with no action is still a notification.
+    actions: [{ action: 'open', title: 'Open' }],
+  };
+
+  event.waitUntil(self.registration.showNotification(title, options));
+});
+
+// A tap focuses an existing window when there is one, rather than opening a second copy of an app
+// the operator already has running.
+self.addEventListener('notificationclick', (event) => {
+  event.notification.close();
+  const target = (event.notification.data && event.notification.data.url) || './';
+
+  event.waitUntil(
+    self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((list) => {
+      for (const client of list) {
+        // Same origin is enough: the dashboard is one page, and scrolling to a card is the page's
+        // job once it is focused.
+        if ('focus' in client) {
+          try {
+            client.navigate(target);
+          } catch (_) {
+            // A client that refuses navigation is still worth focusing.
+          }
+          return client.focus();
+        }
+      }
+      if (self.clients.openWindow) return self.clients.openWindow(target);
+    })
   );
 });
