@@ -182,14 +182,14 @@ The detailed plan now lives in [PLAN-0.6.2-0.6.5.md](PLAN-0.6.2-0.6.5.md). The v
 | 0.6.4 | Thirty days of uptime, drawn from `hourly_rollup` | **shipped** |
 | 0.6.5 | Cleanup | **shipped — SimpleX removed entirely, the notification routes reduced to ntfy, webhook and Telegram, and a newly added service now appears without a page reload** |
 | 0.6.6 | Install path | **shipped — `install` writes a default config instead of refusing on a clean machine, the example config no longer probes software you may not have, and the dashboard bind address is a three-way choice in Settings** |
-| 0.7.0 | PWA install and web push on **iOS and Android** | **finalised** — plan closed, nine work packages, implementation not started |
+| 0.7.0 | PWA install and web push on **iOS and Android**, plus a backup | **finalised** — plan closed, eleven work packages, implementation not started |
 | 0.7.5 | Windows, gated on a machine actually existing | not started |
 
 That document opens with fourteen rules that every channel must satisfy — the contract ntfy already
 meets. The point of the next two versions is that they arrive without teaching the codebase a second
 way to notify.
 
-**0.7.0 is finalised: [PLAN-0.7.0.md](PLAN-0.7.0.md)** — nine work packages, no open decisions left.
+**0.7.0 is finalised: [PLAN-0.7.0.md](PLAN-0.7.0.md)** — ten work packages, no open decisions left.
 The decisions the earlier draft left hanging are settled there: `ece` (features off) plus `p256`
 rather than the async `web-push` crate; the VAPID key as a 0600 file beside the database, following
 the precedent `tls-key.pem` already set; and push sitting *beside* ntfy because a head that is down
@@ -233,10 +233,17 @@ plan rather than a note here.
 
 ### Done when
 
-A real iPhone (installed) and a real Android device each receive an alert with the app closed; an
-uninstalled iOS visit explains installation instead of offering a dead button; a `410` deletes a
-subscription rather than retrying it; and the VAPID key backs up and restores into a second database
-with an existing subscription still delivering.
+A real iPhone (installed) and a real Android device each receive an alert with the app closed — both
+devices exist and both will be tested; an uninstalled iOS visit explains installation instead of
+offering a dead button; a `410` deletes a subscription rather than retrying it; a Settings → Backup
+export restores onto a fresh machine and an existing subscription still delivers; and every
+notification names its device the way the dashboard does.
+
+**Push is the first channel that leaves the house.** Today the head's ntfy is localhost-bound and its
+public mirror was removed on purpose, so an alert reaches a phone only on the LAN or WireGuard. A web
+push reaches it anywhere. That — not the install affordance — is what this version is for, and the
+notification still carries the LAN URL by the operator's explicit decision, so a tap works at home and
+is expected to fail away from it.
 
 **The detail lives in [PLAN-0.7.0.md](PLAN-0.7.0.md)** and is not repeated here — the last two times
 this roadmap carried its own copy of a version's scope it drifted a version and forty tests behind the
