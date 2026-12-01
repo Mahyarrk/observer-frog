@@ -2722,7 +2722,7 @@
       const API_BASE = (window.location.pathname.replace(/\/$/, '') || '');
       // Bump on every shell change. Declared before first use: a `const` referenced above its
       // declaration throws a TDZ error and takes the whole script down (it did).
-      const BUILD = 'of-91';
+      const BUILD = 'of-92';
       // Show the address actually in use, not a baked-in host.
       (function () {
         const el = document.getElementById('brand-url');
@@ -4620,7 +4620,22 @@
       }
 
       async function loadPush(force) {
-        const card = document.getElementById('push-card');
+        // Every stage records its name here. If the card ever renders without dynamic content
+        // again, the last name written says where it stopped — instead of inferring the failure
+        // from what is missing in a screenshot.
+        let stage = 'start';
+        try {
+          return await loadPushInner(force, (s) => { stage = s; });
+        } catch (e) {
+          const n = document.getElementById('push-note');
+          if (n) n.textContent = 'Push card failed at "' + stage + '": ' +
+            String((e && e.name) || e) + ' — ' + String((e && e.message) || '');
+        }
+      }
+
+      async function loadPushInner(force, mark) {
+        mark('element lookup');
+      const card = document.getElementById('push-card');
         if (!card) return;
         const note = document.getElementById('push-note');
         const body = document.getElementById('push-body');
@@ -4639,6 +4654,7 @@
         }
         body.hidden = false;
 
+        mark('fetching');
         const res = await api('/api/push/subscriptions');
         if (!res || !res.ok) {
           if (res && res.needs_login) {
@@ -4673,6 +4689,7 @@
         // iOS can return null from getSubscription() for a second or two after a cold start, even
         // once the worker is ready — and it can throw outright. Either way the card used to die
         // here, leaving no note and no device list, which reads as "you are not subscribed".
+        mark('reading the browser subscription');
         const { reg, existing, error: subErr } = await currentSubscription();
         pushState.subscribed = !!existing;
         if (btn) btn.textContent = existing ? 'Disable notifications' : 'Enable notifications';
@@ -4703,6 +4720,7 @@
               'Press Disable, then Enable, to register it again.</p>'
             : '<p class="settings-hint">No devices are subscribed yet.</p>';
         } else {
+        mark('rendering the device list');
         devices.innerHTML = mineRow + list.map((d) => {
             const seen = d.last_delivered_ts
               ? new Date(d.last_delivered_ts * 1000).toLocaleString()
