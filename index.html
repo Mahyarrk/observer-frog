@@ -2722,7 +2722,7 @@
       const API_BASE = (window.location.pathname.replace(/\/$/, '') || '');
       // Bump on every shell change. Declared before first use: a `const` referenced above its
       // declaration throws a TDZ error and takes the whole script down (it did).
-      const BUILD = 'of-89';
+      const BUILD = 'of-90';
       // Show the address actually in use, not a baked-in host.
       (function () {
         const el = document.getElementById('brand-url');
@@ -4560,6 +4560,29 @@
         return out;
       }
 
+      /// The service worker, waiting for it on a cold start.
+      ///
+      /// `getRegistration()` resolves to undefined for the first seconds after launch while the
+      /// worker is still registering. Asking immediately made a subscribed phone report
+      /// "notifications are off" on every reopen: the subscription was fine, the question was
+      /// simply asked too early.
+      async function workerReady(timeoutMs) {
+        if (!('serviceWorker' in navigator)) return null;
+        const deadline = Date.now() + (timeoutMs || 6000);
+        try {
+          await Promise.race([
+            navigator.serviceWorker.ready,
+            new Promise((r) => setTimeout(r, Math.max(0, deadline - Date.now()))),
+          ]);
+        } catch (_) {}
+        let reg = await navigator.serviceWorker.getRegistration();
+        while (!reg && Date.now() < deadline) {
+          await new Promise((r) => setTimeout(r, 200));
+          reg = await navigator.serviceWorker.getRegistration();
+        }
+        return reg || null;
+      }
+
       function isStandaloneApp() {
         return window.matchMedia('(display-mode: standalone)').matches ||
           window.navigator.standalone === true;
@@ -4621,12 +4644,25 @@
         iosSteps.hidden = !(isIos() && !isStandaloneApp());
         actions.hidden = isIos() && !isStandaloneApp();
 
-        const reg = await navigator.serviceWorker.getRegistration();
+        const reg = await workerReady();
         const existing = reg ? await reg.pushManager.getSubscription() : null;
+        pushState.subscribed = !!existing;
         if (btn) btn.textContent = existing ? 'Disable notifications' : 'Enable notifications';
+        // The subscription lives in the browser, not on the server. Reporting "off" while the
+        // browser holds a live one is what made a reopen look like a lost setting.
+        if (existing) {
+          actions.hidden = false;
+          iosSteps.hidden = true;
+        }
 
         if (!list.length) {
-          devices.innerHTML = '<p class="settings-hint">No devices are subscribed yet.</p>';
+          devices.innerHTML = existing
+            // The browser holds a live subscription the head does not list. Either the store call
+            // failed or it was removed elsewhere; saying "none yet" beside a subscribed phone was
+            // the confusing option.
+            ? '<p class="settings-hint">This phone is subscribed, but this head does not list it. ' +
+              'Press Disable, then Enable, to register it again.</p>'
+            : '<p class="settings-hint">No devices are subscribed yet.</p>';
         } else {
           devices.innerHTML = list.map((d) => {
             const seen = d.last_delivered_ts
@@ -4673,7 +4709,7 @@
             return;
           }
         }
-        const reg = await navigator.serviceWorker.getRegistration();
+        const reg = await workerReady();
         if (!reg) {
           localNote.textContent = 'The service worker is not registered yet. Reload the page.';
           return;
