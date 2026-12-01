@@ -2722,7 +2722,7 @@
       const API_BASE = (window.location.pathname.replace(/\/$/, '') || '');
       // Bump on every shell change. Declared before first use: a `const` referenced above its
       // declaration throws a TDZ error and takes the whole script down (it did).
-      const BUILD = 'of-85';
+      const BUILD = 'of-86';
       // Show the address actually in use, not a baked-in host.
       (function () {
         const el = document.getElementById('brand-url');
@@ -2899,6 +2899,10 @@
         if (footer) footer.hidden = !visible;
       }
 
+      // Declared before the first thing that reads it. `showApp` clears it, and `sessionExpired`
+      // sets it; a `let` further down would be in its temporal dead zone for `showApp`.
+      let sessionExpiryShown = false;
+
       function showGate(mode, hint, note) {
         const gate = document.getElementById('auth-gate');
         const shell = document.getElementById('app-shell');
@@ -2922,6 +2926,8 @@
         if (gate) gate.hidden = true;
         if (shell) shell.hidden = false;
         setChrome(true);
+        // Signed in again: the next expiry deserves its own trip to this screen.
+        try { sessionExpiryShown = false; } catch (_) {}
       }
 
       async function checkAuth() {
@@ -4511,14 +4517,33 @@
           let d = {};
           try { d = text ? JSON.parse(text) : {}; } catch (_) { d = { error: text.slice(0, 120) }; }
           if (!r.ok && d.ok === undefined) d.ok = false;
-          // Carry the status so a caller can tell "signed out" from "no data". A 401 that looks
-          // like an empty answer is how a stale session was reported as a missing push key.
+          // A 401 means the session is gone, and the only honest response is the login screen —
+          // not a message inside whichever card happened to make the call. Every caller used to
+          // fumble this separately, which is how an expired session came to be reported as a
+          // missing push key. One place, one behaviour.
           d.__status = r.status;
-          if (r.status === 401) d.needs_login = true;
+          if (r.status === 401) {
+            d.needs_login = true;
+            sessionExpired();
+          }
           return d;
         } catch (e) {
           return { ok: false, error: String(e && e.message ? e.message : e) };
         }
+      }
+
+      /// One place that reacts to a dead session: drop the shell, show the login form, say why.
+      ///
+      /// Deliberately not a reload: a reload would re-run the boot check and land on the same
+      /// screen anyway, but it would also throw away anything the operator had typed. This keeps
+      /// the page and just puts the door back.
+      function sessionExpired() {
+        if (sessionExpiryShown) return;   // several cards failing at once is still one expiry
+        sessionExpiryShown = true;
+        // Reuse the path the poll loop already took. It stops the dashboard timer, drops the cached
+        // snapshot and re-runs the boot check — which is what puts the login form back with the
+        // right wording for the state the server reports. A second implementation would drift.
+        onUnauthorised();
       }
 
       // ---- Push (web push to an installed app) ----------------------------------------------
@@ -4568,10 +4593,9 @@
         const res = await api('/api/push/subscriptions');
         if (!res || !res.ok) {
           if (res && res.needs_login) {
-            // The session expired. Saying "unavailable" here sent the operator looking at the
-            // server when the answer was "sign in again".
-            note.textContent = 'Your session has expired. Reload the page, sign in, then come back.';
-            if (btn) btn.disabled = true;
+            // The 401 already sent the operator to the login screen; anything written here would
+            // be underneath it. Do nothing rather than shout from behind a closed door.
+            return;
           } else {
             note.textContent = 'Push is unavailable: ' + ((res && res.error) || 'no answer from this node');
           }
@@ -4633,7 +4657,8 @@
           // without its cause, which is what made this look like a browser fault.
           const again = await api('/api/push/subscriptions');
           if (again && again.needs_login) {
-            localNote.textContent = 'Your session has expired. Reload the page and sign in again.';
+            // Already redirected by api(); say nothing into a hidden panel.
+            return;
           } else if (again && again.key_error) {
             localNote.textContent = 'The head could not create a push key: ' + again.key_error;
           } else if (again && !again.ok) {
