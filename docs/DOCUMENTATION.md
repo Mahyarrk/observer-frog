@@ -13,16 +13,16 @@ Download the file for your platform from the [releases page](https://github.com/
 
 | Platform | File |
 |---|---|
-| Linux x86-64 | `observer-frog-x86_64-unknown-linux-musl` |
-| macOS (Apple silicon and Intel under Rosetta) | `observer-frog-aarch64-apple-darwin` |
+| Linux x86-64 | `of-linux-x86_64` |
+| macOS on Apple silicon | `of-macos-arm64` |
 
 The Linux build is statically linked, so it needs no glibc, no libraries and no runtime. Copy it
 somewhere durable and run it once:
 
 ```bash
-chmod +x observer-frog-x86_64-unknown-linux-musl
+chmod +x of-linux-x86_64
 mkdir -p ~/.local/bin
-mv observer-frog-x86_64-unknown-linux-musl ~/.local/bin/observer-frog
+mv of-linux-x86_64 ~/.local/bin/observer-frog
 ~/.local/bin/observer-frog --version
 ```
 
