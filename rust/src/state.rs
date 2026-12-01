@@ -1,6 +1,6 @@
 //! The state machine: transitions, incidents, rollups, notifications.
 //!
-//! Every rule here exists because it already went wrong once (see docs/DESIGN.md):
+//! Every rule here exists because it already went wrong once (see docs/DOCUMENTATION.md):
 //!   I1  down only after DOWN_CONFIRM_POLLS consecutive failures; recovery is immediate
 //!   I2  a service absent from an authoritative payload is "no longer reporting" after 4 absences
 //!   I3  an empty payload is a broken poll, not N simultaneous deaths — absence pass skipped

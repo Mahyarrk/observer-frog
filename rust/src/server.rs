@@ -1,6 +1,6 @@
 //! The HTTP server: /api/status, /api/history, /api/poll and the write endpoints.
 //!
-//! Bounds, per DESIGN.md: loopback by default, no wildcard CORS on writes, a poll lock so a
+//! Bounds, per docs/DOCUMENTATION.md: loopback by default, no wildcard CORS on writes, a poll lock so a
 //! phone refreshing cannot stack forced polls, and flags read from SQLite at serve time (I6).
 
 use crate::config::Config;
