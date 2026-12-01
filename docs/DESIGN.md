@@ -148,6 +148,16 @@ asked to be told. Push therefore has no config block, no `kind` in the config fi
 the notification route cards. It is delivered in `deliver_one` when subscriptions exist and is silent
 when there are none. Head-only: a tail has no key and no rows worth sending.
 
+**The `sub` claim must be a real contact, and a fake domain fails silently.** Apple rejects
+`mailto:observer-frog@localhost` with `BadJwtToken`, and the only thing the sender sees is
+`HTTP 403` — indistinguishable from a bad key, a wrong `aud`, or a clock skew. An `https://` project
+URL and a genuine mailbox are both accepted; a fabricated mailbox is not. The default is now the
+repository URL, so no personal address has to live in a public repo to make push work.
+
+Diagnosing it needed the response *body*, not just the status: `{"reason":"BadJwtToken"}` from Apple
+names the claim. `push::send` logs transport failures, and the test button reports what the push
+service answered rather than claiming delivery.
+
 **A dead endpoint is deleted, a broken one is not.** `410` and `404` mean the subscription no longer
 exists — the row goes, immediately, because retrying burns the push service's patience for an endpoint
 that will never work. `401`, `403`, `429`, `500` and transport failures keep the row: deleting a device
