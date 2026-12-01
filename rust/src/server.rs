@@ -967,9 +967,22 @@ fn push_public_key(app: &Arc<App>) -> Option<String> {
     if !app.cfg.serve {
         return None;
     }
-    crate::push::keystore::load_or_create(&app.cfg.db_path)
-        .ok()
-        .map(|k| k.public_base64())
+    match crate::push::keystore::load_or_create(&app.cfg.db_path) {
+        Ok(k) => Some(k.public_base64()),
+        Err(why) => {
+            // Never silent. A key that cannot be created is a real fault — a permissions problem,
+            // a corrupt file, an unwritable directory — and reporting it as "no key" sent the
+            // operator looking at the browser instead of the server.
+            eprintln!("push: cannot load or create the VAPID key: {why}");
+            PUSH_KEY_ERROR.with(|e| *e.borrow_mut() = Some(why));
+            None
+        }
+    }
+}
+
+thread_local! {
+    /// Why the key could not be produced, so the route can say it rather than return a bare null.
+    static PUSH_KEY_ERROR: std::cell::RefCell<Option<String>> = std::cell::RefCell::new(None);
 }
 
 /// The cookie a route wants written, if any. Passed in rather than returned so the four-tuple every
@@ -1901,6 +1914,13 @@ fn route(
             if !app.cfg.serve {
                 return (404, json_ct, json_bytes(&json!({"error": "not found"})), false);
             }
+            // Computed before the JSON is built, deliberately. Reading `PUSH_KEY_ERROR` inside the
+            // same `json!` that calls `push_public_key` captured the reason *before* the call that
+            // sets it, so a failed key arrived as a bare null with no explanation — the exact
+            // symptom that sent the operator hunting in the wrong place.
+            let public_key = push_public_key(&app);
+            let key_error = PUSH_KEY_ERROR.with(|e| e.borrow().clone());
+
             match crate::db::push_list(&app.cfg.db_path) {
                 Ok(subs) => {
                     let items: Vec<Value> = subs
@@ -1924,9 +1944,10 @@ fn route(
                         json_bytes(&json!({
                             "ok": true,
                             "items": items,
-                            // What the browser needs to subscribe, or null when the key is not yet
-                            // generated: the card shows instructions in that case.
-                            "public_key": push_public_key(&app),
+                            // What the browser needs to subscribe, or null plus a reason. A null
+                            // with no reason is what left the operator staring at "no push key".
+                            "public_key": public_key,
+                            "key_error": key_error,
                         })),
                         false,
                     )
