@@ -1,0 +1,935 @@
+# observer-frog: the documentation
+
+Everything about the program: installing it, updating it, how it works, and why it works that way.
+The README covers what it is in a page. This file is what you read when you need the rest.
+
+---
+
+## Install
+
+### From a release binary
+
+Download the file for your platform from the [releases page](https://github.com/Mahyarrk/observer-frog/releases):
+
+| Platform | File |
+|---|---|
+| Linux x86-64 | `observer-frog-x86_64-unknown-linux-musl` |
+| macOS (Apple silicon and Intel under Rosetta) | `observer-frog-aarch64-apple-darwin` |
+
+The Linux build is statically linked, so it needs no glibc, no libraries and no runtime. Copy it
+somewhere durable and run it once:
+
+```bash
+chmod +x observer-frog-x86_64-unknown-linux-musl
+mkdir -p ~/.local/bin
+mv observer-frog-x86_64-unknown-linux-musl ~/.local/bin/observer-frog
+~/.local/bin/observer-frog --version
+```
+
+A first run with no config serves `http://127.0.0.1:8770/` and writes a default config so there is
+something to edit. CPU, memory, disk and uptime appear immediately and you start with no services,
+which is a working install, not an empty one.
+
+Then let it start itself:
+
+```bash
+observer-frog install
+```
+
+That writes the service definition, points it at a copy of the binary and starts it. On macOS it is a
+LaunchAgent. On Linux it is a user unit, and it needs lingering to start before anyone logs in:
+
+```bash
+loginctl enable-linger $USER
+```
+
+It installs as your own user, so it never asks for root and never writes into a system directory.
+
+### From source
+
+```bash
+git clone https://github.com/Mahyarrk/observer-frog.git
+cd observer-frog/rust
+cargo build --release
+./target/release/observer-frog
+```
+
+Rust stable, no nightly features. First build takes a few minutes because `rusqlite` compiles SQLite
+from source; after that it is fast.
+
+### Reaching it from a phone
+
+A phone installing the web app needs an address it can dial, so change the bind from loopback to every
+interface in Settings → This Node → Network. There are three choices and they are the whole of the
+`bind` key: loopback, `0.0.0.0`, or one specific address. A head with both a LAN and a tunnel address
+often wants the third.
+
+For push notifications you also need HTTPS with a certificate the phone trusts. See
+[Push on a phone](#push-on-a-phone).
+
+---
+
+## Update
+
+`install` after a rebuild **is** the whole update. It copies the new binary to the stable path,
+points the service at that copy and restarts it.
+
+```bash
+# from a release
+mv observer-frog-<platform> ~/.local/bin/observer-frog.new
+chmod +x ~/.local/bin/observer-frog.new
+mv -f ~/.local/bin/observer-frog.new ~/.local/bin/observer-frog
+observer-frog install
+```
+
+```bash
+# from source
+cd observer-frog && git pull
+cd rust && cargo build --release
+../target/release/observer-frog install
+```
+
+Never `cp` over a binary that is currently running. On Linux the write fails with `ETXTBSY`; on macOS
+the process keeps serving the old file and the copy lands nowhere you can see. Write a `.new` file and
+rename it, which is what `install` does for you.
+
+### Proving the update landed
+
+`systemctl` saying `active` proves nothing about *which* build is running. Two checks settle it:
+
+```bash
+observer-frog --version                    # the binary on disk
+curl -s http://127.0.0.1:8770/ | grep -o "of-[0-9]*"   # the page it serves
+stat -c %y ~/.local/state/observer-frog/observer-frog  # newer than your build?
+```
+
+The dashboard carries a build tag in its footer. If the tag is older than the binary version, the
+running process is holding a replaced file, and a restart will fix it.
+
+On Linux, `ls -l /proc/$(pgrep -f observer-frog)/exe` with a `(deleted)` suffix means the same thing.
+
+### What an update never does
+
+It never changes a setting. A new option ships with a default that reproduces the previous behaviour,
+and an existing value is read as written. An upgrade that re-enabled a route you switched off, reset
+your interval or rewrote a chosen value has taken a decision that was not its to make.
+
+---
+
+## How a node works
+
+Every copy runs the same code. Two settings decide what leaves the machine:
+
+| Setting | Default | What it does |
+|---|---|---|
+| `[serve] enabled` | `true` | Aggregates other machines, serves the dashboard, watches for their silence |
+| `report_to` | empty | Where this machine sends its own results |
+
+Serving with nothing in `report_to` makes it a head. Not serving, with a `report_to`, makes it a tail.
+Neither makes it idle, which is a legal state: it still probes this machine and shows its own numbers,
+and Settings says no head is paired.
+
+Both are read while the process runs, so flipping one takes effect within seconds. There is no mode
+switch and no second unit file, because a unit name that changes with a checkbox is a name a restart
+cannot find.
+
+Any number of tails can report to one head, and each keeps its own dashboard on its own machine. Three
+copies on three hosts are three separate sockets, so the ports never collide.
+
+### Two ports
+
+```toml
+[serve]
+port = 8770           # TLS here once a certificate is uploaded; for browsers
+report_port = 8771    # plain HTTP; for tail reports only
+bind = "127.0.0.1"
+```
+
+Both listeners run at once over the same state. The report port answers `/api/report` and nothing
+else, and returns 404 for anything else rather than 403, because a 403 confirms a route exists.
+
+### Pairing
+
+A tail is not handed a password. Discovery finds heads on the LAN; pairing turns one into a
+relationship.
+
+```
+tail:  finds a head, generates a token, asks to join
+head:  shows the request in Settings with a tick and a cross
+you:   click one
+```
+
+Until you click, the request is not a credential. The machine cannot report and does not appear in the
+roster. Approving stores the token's digest, so the token never travels from head to tail and a stolen
+database hands nobody a working credential. Removing a machine deletes the enrolment, and it has to
+ask again.
+
+Pairing routes are unauthenticated on purpose, because a proposed token is not trust yet. Anyone on
+the LAN can create a pending request; only a click makes it real.
+
+### What survives
+
+The head stamps arrival time, so a tail with a wrong clock cannot corrupt the record. Reports are
+idempotent, so a retry over a flaky link changes nothing. A tail that stops reporting has its services
+marked `unavailable`, never `down`, and you get one notification per node rather than one per service.
+
+A node that stops acting as head forgets every other machine: roster, history, enrolment. That is a
+real unpairing, not a pause.
+
+---
+
+## Adding a service
+
+There is a catalog of 23 common self-hosted things, each with a default port and a signature that
+proves you are looking at it. The list is small on purpose: an entry is data, and a wrong entry costs
+more than a missing one.
+
+```bash
+observer-frog catalog             # everything available
+observer-frog catalog monitoring  # one group
+observer-frog add syncthing       # prints a config block
+observer-frog add 9router --port 20127   # you moved it off the default
+observer-frog add sonarr --instance 2    # a second copy
+```
+
+Paste the block into `config.toml`, or use the same actions in Settings → Services, which probes the
+candidate before writing it. A running server picks the change up without a restart.
+
+```toml
+[node]
+id = "local"
+name = "My Server"
+
+[serve]
+bind = "127.0.0.1"
+port = 8770
+
+[[service]]
+id = "9router"
+name = "9router"
+group = "Model Routing"
+probe = "http"
+target = "http://127.0.0.1:20128/"
+ports = "20128"
+contains = "/dashboard"
+```
+
+Config lives at `~/Library/Application Support/observer-frog/config.toml` on macOS,
+`~/.config/observer-frog/config.toml` on Linux, and `%APPDATA%\observer-frog\config.toml` on Windows.
+
+### Five kinds of probe
+
+Every catalog entry compiles to one of these, and you can write any of them by hand.
+
+| probe | asks | example |
+|---|---|---|
+| `http` | does it answer, and does it look like itself | `http://127.0.0.1:8384/rest/noauth/health` |
+| `tcp` | is the port accepting connections | `127.0.0.1:5432` |
+| `process` | is a matching command line running | `dockerd` |
+| `file_age` | was this file written recently | `~/backups/.last-run` |
+| `file_json` | does a field in this JSON hold this value | `~/.state.json` plus `proxy.node` |
+
+`process` covers things with no port: a sync client, a VM, a job that never opens a socket. It is
+best-effort, because a hung process still reads as present. When that distinction matters, put an
+`http` probe on the same service as well.
+
+`file_age` is the honest probe for anything periodic. "Did it run in the last fifteen minutes" beats
+"is a process alive right now", which flaps every time a job finishes and exits.
+
+An `http` entry carries a signature, checked against the body, the final URL or the `Server` header.
+Without one, whatever happens to be listening on the default port gets reported as your service.
+macOS AirPlay holds port 5000, which is why this is not a nicety.
+
+Four states, and the difference matters: `up` answered and proved itself, `degraded` answered but not
+as expected, `down` did not answer, `unavailable` means this machine cannot ask the question at all.
+Unavailable is never rendered as down and never counted as downtime.
+
+### Ports that fight
+
+Some software does not use the port the catalog expects, and the honest fix is a port override rather
+than editing the catalog. Two that bit on a real machine:
+
+- v2rayA listens on `2017` for its web UI and only takes `20170`/`20171` once a node is connected. On a
+  box already running Xray on those ports, install v2rayA and never connect a node there.
+- Anything defaulting to `443` will collide with a web server. Give it its own port in its own config.
+
+### TOML ordering
+
+A key written after a `[table]` header belongs to that table. This puts `report_to` and `discover`
+inside `[node]` where nothing reads them:
+
+```toml
+[node]
+id = "server"
+
+report_to = "..."      # wrong: this is node.report_to
+discover = true        # wrong: this is node.discover
+```
+
+Put bare keys first. When a tail reports nothing, `observer-frog config` prints the resolved config and
+the role it adds up to, which is the first thing to read.
+
+---
+
+## Notifications
+
+Configure them in Settings → Notifications. That tab exists only on a head, because the head already
+sees every machine's services and a tail notifying too would duplicate every message.
+
+Routes are ntfy, a generic webhook, a Telegram bot, and push to an installed phone. Each has an enable
+tick and a proxy opt-in. ntfy adds a topic, Telegram takes a bot token and an approved chat, and push
+has no config block at all because a subscription is a device that asked to be told rather than an
+address you type in.
+
+A service only alerts once it has failed four polls in a row, about two minutes at the default
+interval. One slow probe is not an outage.
+
+**Send a test** publishes through the real route code, so a test that succeeds means production will.
+The button only appears on a route that is switched on.
+
+Unticking a route keeps everything you typed and stops sending. **Clear** deletes the block and asks
+twice.
+
+### The config it writes
+
+```toml
+[[sink]]
+type = "ntfy"
+enabled = true
+url = "http://ntfy.example.net:2586"  # your own, or empty for https://ntfy.sh
+topic = "observer-frog"
+token_env = ""                      # name of an env var holding a bearer token, if needed
+use_proxy = false                   # send this route through the proxy named below
+http_proxy = ""
+socks_proxy = ""
+```
+
+```toml
+[[sink]]
+type = "webhook"
+enabled = true
+url = "https://hooks.example.net/frog"
+```
+
+A webhook receives this JSON:
+
+```json
+{
+  "title": "Observer Frog head is down",
+  "head": "HeadName",
+  "message": "...",
+  "priority": 4,
+  "tags": ["rotating_light"],
+  "click": "https://head.example.net:8770/",
+  "source": "observer-frog"
+}
+```
+
+`enabled` is written every time, including when it is false. A missing key would read back as enabled,
+which is how a route you switched off comes back to life on the next save.
+
+### The dead man's switch
+
+A tail can tell when its head stops answering, and that is the one failure a head cannot report about
+itself. The heartbeat is the report it already sends, so nothing new is polled.
+
+| Observed | What happens |
+|---|---|
+| `200` | head is up, nothing sent |
+| any other answer | head is alive but refusing, usually pairing or role; one `degraded` message |
+| no answer for 300 s | head is down; one `down` message |
+
+Each transition sends one message, so a head that stays down for an hour produces one alert. Only a
+`200` counts as up: a 401 or 503 proves the head is alive and refusing, which is a different fault with
+a different fix. A recovery has to be observed, because a head that returns and dies inside the
+threshold was never up.
+
+The threshold is fixed at 300 seconds and the poll interval is bounded between 15 and 60, so the worst
+case is five missed pings. Neither number is derived from the other, which keeps the rule readable.
+
+One thing it cannot do: it needs another machine to notice, and a notifier that is not on the dying
+head. A single-machine install with ntfy on the same box will not tell you the process died, and the
+tab says so rather than leaving it to be discovered during an outage.
+
+### The proxy setting
+
+Settings → Proxy collects an HTTP endpoint and a SOCKS endpoint. Alerts reach their servers through the
+HTTP one. Off is the default on purpose: an alert routed through the tunnel it is watching goes quiet
+during exactly the outage you wanted to hear about. A loopback target is never proxied whatever the
+switch says.
+
+---
+
+## Push on a phone
+
+The dashboard is a web app: a manifest, a service worker and every icon a Home Screen asks for. It
+installs on both phone platforms, and once installed it receives notifications while closed.
+
+| | Android (Chrome) | iOS (Safari) |
+|---|---|---|
+| How | browser offers "Install app", or menu → Add to Home screen | Share → Add to Home Screen |
+| Then | open from the launcher | open from the Home Screen |
+| Push from a tab | works, but unreliable | not at all |
+
+**An iOS Safari tab cannot receive a notification.** Only a Home Screen install can, over a trusted
+certificate, with the permission prompt raised by a user gesture. The Push card shows install steps
+instead of a button until it detects it is running standalone. On Android a tab can subscribe, though
+an uninstalled site loses its subscription more readily.
+
+### Turning it on
+
+Settings → Notifications → Push to this phone → Enable notifications. That asks the browser for
+permission from the click, subscribes through the service worker using the key the head generated on
+first use, and posts the subscription to the head, which validates the endpoint and both keys before
+storing it.
+
+Send a test publishes through the real send path. A success means the push service accepted the
+message; nothing on this side can confirm the phone showed it, and the answer says so rather than
+claiming delivery. The device list shows when each device was last reached, which is the only evidence
+a subscription is still alive.
+
+### The certificate
+
+Push needs HTTPS with a certificate the phone trusts. The product terminates TLS and never issues,
+renews or generates one; you import the pair in Settings → TLS with two file pickers.
+
+Both phones must trust the CA that signed the head's certificate. On iOS, install the root profile and
+then enable it under Certificate Trust Settings, which is a separate step people miss. On Android,
+Settings → Security → Encryption & credentials → Install a certificate → CA certificate.
+
+The CA has to be X.509 version 3 with `Basic Constraints: CA:TRUE`. iOS accepts a version 1 root with
+no extensions and Android silently refuses one, so it looks like the file does nothing. Check before
+distributing:
+
+```bash
+openssl x509 -in ca.crt -noout -text | grep -E 'Version|CA:TRUE|Certificate Sign'
+```
+
+Generate the root from a config file, which is what forces version 3:
+
+```bash
+cat > ca.cnf <<'EOF'
+[req]
+distinguished_name = dn
+x509_extensions = v3_ca
+prompt = no
+[dn]
+CN = Observer Frog CA
+[v3_ca]
+basicConstraints = critical, CA:TRUE
+keyUsage = critical, digitalSignature, cRLSign, keyCertSign
+subjectKeyIdentifier = hash
+EOF
+openssl req -x509 -newkey rsa:2048 -nodes -sha256 -days 3650 \
+  -keyout ca.key -out ca.crt -config ca.cnf
+```
+
+Then sign a leaf for the head, listing every address it will be reached on:
+
+```bash
+cat > leaf.ext <<'EOF'
+authorityKeyIdentifier = keyid,issuer
+basicConstraints = CA:FALSE
+keyUsage = digitalSignature, keyEncipherment, dataEncipherment
+extendedKeyUsage = serverAuth
+subjectAltName = @alt
+[alt]
+IP.1 = 192.0.2.50
+IP.2 = 127.0.0.1
+DNS.1 = localhost
+EOF
+openssl req -new -newkey rsa:2048 -nodes -keyout head.key -subj "/CN=192.0.2.50" -out head.csr
+openssl x509 -req -in head.csr -CA ca.crt -CAkey ca.key -CAcreateserial \
+  -out head.crt -days 365 -sha256 -extfile leaf.ext
+openssl verify -CAfile ca.crt head.crt
+```
+
+A certificate with no extensions at all is version 1, and the TLS library rejects it. A leaf whose SANs
+miss one of the addresses fails on that machine with a warning that reads like a broken server.
+
+Prove the pair before uploading it, against what the head actually presents rather than the files you
+just wrote:
+
+```bash
+echo | openssl s_client -connect HOST:8770 2>/dev/null | openssl x509 -outform PEM > live.pem
+openssl verify -CAfile ca.crt live.pem
+```
+
+Once a certificate is stored, the dashboard port answers HTTPS only. Plain `http://` returns nothing at
+all, which reads exactly like a dead service. The report port is untouched and stays plain.
+
+### The contact claim
+
+Every push carries a `sub` claim: a contact the push service can hold the sender to. It is the project
+URL by default and an `https://` address is enough; no mailbox is needed.
+
+This matters because a fabricated mailbox is rejected. `mailto:anything@localhost` returns
+`403 BadJwtToken` from Apple, and the sender sees only a 403, which looks exactly like a bad key or a
+wrong clock. If a push fails with 403 and the keys are fine, check this claim.
+
+### What push cannot do
+
+**A push is sent by the head.** If the head dies, nothing sends. That is what the dead man's switch and
+ntfy or Telegram are for, and why push sits beside them rather than replacing them.
+
+**A notification's link is the LAN address.** It is the URL the dashboard serves and it is not adjusted
+for where the phone happens to be: at home a tap opens the service, away from home it will not resolve
+unless a tunnel is up. Predictable beats clever, and a link that sometimes works is worse than one that
+always points at the same place.
+
+---
+
+## Backup and restore
+
+Settings → Backup. Two buttons and no schedule, deliberately: the file contains the password hash, the
+session secret, alert tokens, the TLS private key and the push key. **It is a password.** Anyone
+holding it can take this machine's place, so it is never written automatically and never sent anywhere.
+
+*Download a backup* produces one `.tar` holding:
+
+| member | why |
+|---|---|
+| `config.toml` | role, bind, services, alert routes |
+| `status.db` | password, session secret, Telegram token, node names, ignored services, push subscriptions |
+| `tls-cert.pem`, `tls-key.pem` | so every phone does not have to trust a new certificate |
+| `vapid.pem` | losing it invalidates every push subscription |
+| `token` | a tail's bearer token, if this machine has one |
+
+Uptime history is not included. A restore brings back identity and configuration; nine megabytes of
+somebody else's curve is not configuration, and including it is how backups stop being taken.
+
+*Restore* refuses in this order, before writing anything: an archive with no `status.db`, a schema
+newer than this binary understands, and a member with a path in its name or one that is not a regular
+file. Then it copies the current database to `status.db.pre-import`, writes every member through a temp
+name and a rename, and asks for a restart. The config, database and keys are read at boot, so a restore
+that claimed to take effect immediately would be lying. Key files are written `0600` whatever the
+archive claims.
+
+The database member is a `VACUUM INTO` snapshot rather than a plain copy, because a copy can catch a
+half-applied transaction.
+
+---
+
+## How long the record lasts
+
+Per-check rows are kept for 24 hours and hourly counters for 30 days. The head prunes expired rows once
+an hour, on whichever node owns the database; a tail does not prune because it holds nobody else's
+history.
+
+That ceiling matters more than it sounds. A three-machine install writes roughly 120,000 check rows a
+day, and without the prune the file grows without limit on hardware that may be an SD card. A node
+removed from the roster keeps its 24 hours of raw rows until they expire; there is nothing to clean up
+by hand.
+
+---
+
+## Endpoints
+
+| path | purpose |
+|---|---|
+| `/` | the dashboard |
+| `/api/status` | current snapshot, never cached by the service worker |
+| `/api/history?days=N` | incidents, uptime and KPIs |
+| `/api/poll` | run one probe wave now; a second concurrent caller gets 409 |
+| `/api/ignore` | POST `{id, ignored}` |
+| `/api/health` | liveness |
+| `/api/pair` | pending requests and paired machines; POST a request |
+| `/api/pair/ask` | POST `{url}`: write the head and send the request in one call |
+| `/api/pair/decide` | POST `{id, approve}`: the tick and the cross |
+| `/api/pair/remove` | POST `{node_id}`: revoke one machine |
+| `/api/heads` | scan the LAN for heads; never lists this machine |
+| `/api/nodes` | machines this head knows about |
+| `/api/node/name` | POST a display name for this machine |
+| `/api/services`, `/api/services/add`, `/api/services/remove` | what this node watches |
+| `/api/catalog` | the shipped service catalog |
+| `/api/discover/services` | what is running on this machine right now |
+| `/api/settings` | role, interval, autostart |
+| `/api/autostart` | the boot service |
+| `/api/report` | a tail posts here; bearer token required |
+| `/api/push/subscribe`, `/api/push/unsubscribe`, `/api/push/subscriptions` | device subscriptions and the VAPID key |
+| `/api/backup/export`, `/api/backup/import` | the tar, both ways |
+| `/api/auth/status`, `/api/auth/login`, `/api/auth/logout` | the session |
+
+37 dashboard routes. The report port serves `/api/report` and `/api/health` and answers 404 to
+everything else.
+
+Pairing routes are unauthenticated on purpose: the token is not a credential until someone approves it.
+
+Auth gate order matters, because each step protects the next: a report-port connection is restricted to
+report routes, a non-API path serves the static shell (the login page has to load before a cookie
+exists), public routes pass, then a missing session gets 401, then a session still on the default
+password gets 403 everywhere except changing it. The default password is not a way to read the
+dashboard.
+
+---
+
+## Design decisions
+
+These are the rules the code is shaped around. If the code and this list disagree, one of them is a bug.
+
+1. **Rust, one crate, no runtime.** A static binary per architecture. It began in Python; that original
+   is frozen on the `python-v0.1` branch.
+2. **One binary, two independent settings, no mode.** Serving and reporting are read separately at the
+   moment they matter.
+3. **Native only, never a container.** A container sees its own cgroup, not the host's memory, and needs
+   `--pid=host` and `--net=host` to see real sockets.
+4. **Push over pull.** The head stamps arrival time and every report carries node identity. No sequence
+   numbers, no store-and-forward.
+5. **Services are data, not code.** A catalog entry compiles to one of five probe kinds.
+6. **Ports are not identities.** Every `http` entry carries a signature fragment and the parser rejects
+   an entry without one.
+7. **Exposure.** Loopback by default, one bearer token per node on ingest, 64 KB body cap, no wildcard
+   CORS on writes. TLS terminates from a file the operator supplies.
+8. **Two schemes, two audiences.** A machine holds a token and no session; a person holds a session and
+   no token. Neither can do the other's job.
+9. **A listener knows what it is.** Both ports run one router, the route policy is an exhaustive match,
+   and a dashboard route asked of the report port answers 404 rather than 403.
+10. **SQLite** with WAL mode, `busy_timeout`, one short-lived write connection per transaction.
+11. **Poller discipline.** Fixed-rate ticks, one process snapshot per wave. A wave that overruns its
+    interval is dropped and logged, never stacked.
+12. **Every probe result is `(state, detail, latency_ms)`.** Unprivileged or unsupported reads as
+    `unavailable`, never `down`.
+13. **Detail strings are capped at ~120 chars** before storage or notification.
+14. **`ignored` means "I know about this".** It silences alerting, removes the service from uptime and
+    MTTR, and is the amber half of the History counters.
+15. **Config hot reload on mtime.** Adding a service never requires a restart.
+16. **Role is a setting, not an install profile.** A node can become a head while it runs, without a
+    restart and without a second unit file.
+17. **One unit name per machine.** The role is never part of the service identity.
+18. **A version never changes a setting.** Covered above, and it applies to every part of the
+    configuration rather than notifications alone.
+19. **Bounded intervals.** `poll_interval` is 15 to 60 seconds, refused rather than clamped, because a
+    clamp hides a disagreement between the file and the behaviour.
+
+### Invariants
+
+Each has a test named after it.
+
+| | Rule |
+|---|---|
+| I1 | Down only after 4 consecutive failures; recovery is immediate on the first healthy poll |
+| I2 | A service absent from an authoritative payload is `no longer reporting` after 4 absences |
+| I3 | An empty payload is a broken poll, not N simultaneous deaths |
+| I4 | First sighting seeds state silently |
+| I5 | `ignored` services still alert, but leave uptime, MTTR and incident counts |
+| I6 | The ignored flag is read at serve time, never baked into a snapshot |
+| I7 | Every route renders the same event; ntfy sends headers, a webhook sends JSON |
+| I8 | No notifier goes through a proxy unless the operator ticks it and names the endpoint |
+| I9 | Self-monitoring starts only after the socket is bound |
+| I12 | One process snapshot per wave; never block the poller on file parsing |
+
+Frontend:
+
+| | Rule |
+|---|---|
+| F10 | Network-first shell, **network-only `/api/*`**, `caches.match()` always awaited |
+| F11 | No service data in persistent browser storage; only preferences persist |
+| F13 | No CDN fonts, because the app has to work offline |
+| F14 | `100dvh`, safe-area insets, tap targets of at least 44 px, no hover-only affordances |
+| F15 | Dark by default; `prefers-reduced-motion` respected |
+| F16 | The cache name is versioned and old caches are deleted on activate |
+| F17 | Settings is live, not loaded once, and a live refresh must not overwrite a field with focus |
+| F18 | Nothing visible in the app switcher; the dashboard is covered when backgrounded |
+
+The storage rule is worth spelling out. The payload names every service and every machine on the
+network, which is exactly what the operator password protects, so it must not survive in
+`localStorage`, the Cache API or IndexedDB where an unauthenticated visitor could read it. The shell
+stays cached so the app launches instantly; the data is fetched. A cold launch shows a neutral view
+until the LAN answers.
+
+### Discovery and pairing
+
+LAN discovery is UDP 8790: a broadcast query, one answer per node carrying its dashboard URL and, only
+when it acts as head, its report port. A node always advertises its dashboard port so every machine is
+findable; the report port is what says whether it will take reports.
+
+The advertisement carries the configured bind address verbatim, including `0.0.0.0`, because that is
+the honest description of what the node listens on. It is not an address anyone can dial, so the
+**receiver** substitutes the sender's address from the packet header. The advertisement states the port
+and the packet states the address, which keeps the substitution correct per path: the LAN address over
+the LAN, the tunnel address over WireGuard, with no configuration and no guessing.
+
+An instance never lists itself as a head to pair with, and results are keyed on the responder's address
+rather than its URL, because every node advertises the same wildcard string.
+
+### Web push, three decisions that are not obvious
+
+**The encryption crate is a protocol shell with no cryptography of its own.** With default features off,
+its auto-init is an empty function and the first encrypt panics with "cryptographer not initialized". A
+build succeeds and `ldd` reports a static binary, so the failure is invisible until a real alert is
+sent. `src/push/backend.rs` supplies the missing piece: P-256 ECDH, HKDF-SHA256 and AES-128-GCM from
+pure-Rust crates, no openssl and no ring. The test that matters is an executed encrypt-then-decrypt
+round trip, not a compile.
+
+**Push is not a sink.** A sink is an address the operator types in; a subscription is a device that
+asked to be told. Push therefore has no config block, no type in the config file and no entry in the
+notification route cards. It is delivered when subscriptions exist and is silent when there are none.
+Head-only, because a tail has no key and no rows worth sending.
+
+**A dead endpoint is deleted, a broken one is not.** 404 and 410 mean the subscription no longer
+exists, so the row goes immediately: retrying burns the push service's patience for an endpoint that
+will never work. 401, 403, 429, 500 and transport failures keep the row, because deleting a device
+because a server had a bad minute is how a phone stops being notified without anyone noticing.
+
+---
+
+## Code map
+
+One binary. No modes. A node is whatever its two settings say it is at this instant.
+
+```
+                    ┌──────────────────────────────────────┐
+                    │  browser / phone PWA                 │
+                    └───────────────┬──────────────────────┘
+                                    │ https, session cookie
+                    ┌───────────────▼──────────────────────┐
+                    │  DASHBOARD listener (:8770)          │
+                    │  server::route() — 37 routes         │
+                    └───────────────┬──────────────────────┘
+                                    │ one shared App
+   ┌────────────────────────────────┼────────────────────────────────┐
+┌──▼──────────────┐   ┌─────────────▼────────────┐   ┌───────────────▼────┐
+│ poller thread   │   │  App (snapshot, counters,│   │ REPORTS listener   │
+│ sample()        │──▶│  poll lock, notifier)    │◀──│ (:8771, plain)     │
+└──┬──────────────┘   └─────────────┬────────────┘   └────────▲───────────┘
+   │ probes::run()                  │ state::apply_wave()      │
+┌──▼──────────────┐   ┌─────────────▼────────────┐   ┌────────┴───────────┐
+│ probes.rs       │   │ state.rs → SQLite        │   │ other machines     │
+│ http/tcp/       │   │ + incidents + rollups    │   │ (tails) reporting  │
+│ process/iface/  │   └─────────────┬────────────┘   └────────────────────┘
+│ file_age/       │                 │ changes
+│ file_json       │   ┌─────────────▼────────────┐
+└─────────────────┘   │ notify.rs → sinks        │
+                      │ ntfy | webhook | telegram│
+                      └──────────────────────────┘
+```
+
+16,010 lines of Rust across 31 modules. `index.html` is 6,093 lines and `sw.js` is 119, both embedded
+in the binary at build time.
+
+| File | What it is |
+|---|---|
+| `main.rs` | CLI dispatch; every subcommand starts here |
+| `config.rs` | TOML to validated structs, and the watcher that reloads on mtime |
+| `probes.rs` | The five probe kinds; every "is it up" answer comes from `run()` |
+| `poller.rs` | One wave: process snapshot, bounded concurrency, memory attribution |
+| `state.rs` | The state machine: confirmations, incidents, rollups, transitions |
+| `db.rs` | Schema v12, the migration ladder, retention |
+| `server.rs` | The HTTP server, every route, auth gate, TLS upload, static assets |
+| `runtime.rs` | Threads: poll wave, silence sweeper, advertisement |
+| `notify.rs` | Event rendering, digest, rate limit, the senders |
+| `push/` | VAPID, payload encryption, send, endpoint bookkeeping |
+| `backup.rs` | The tar export and the fail-closed import |
+| `tail.rs` | Build a report, post it, classify the answer |
+| `ingest.rs` | Head side of a report: token to node, parse, apply |
+| `silence.rs` | A quiet node becomes `unavailable`, never `down` |
+| `auth.rs` | bcrypt password, HMAC session cookie, constant-time compare |
+| `settings.rs` | Surgical TOML editing; every GUI write goes through here |
+| `pair.rs`, `discover.rs`, `lan.rs` | Pairing, socket probing, UDP discovery |
+| `catalog.rs` | The shipped catalog, embedded at build time |
+| `install.rs` | LaunchAgent or systemd user unit, one name for both roles |
+| `metrics.rs` | The device card: cpu, memory, disk, thermal, uptime |
+| `watchdog.rs` | The dead man's switch: three states, three signals |
+
+### The path a sample takes
+
+**A wave begins** on the poller thread. It refreshes the config if the file's mtime moved, runs one
+probe wave, applies the results to the database, swaps the snapshot, submits changes to the notifier,
+and reports onward if this node is a tail. One thread does both roles, which is why a head that also
+reports does not probe twice: the wave it just ran is the report.
+
+**`poller::sample`** takes one process snapshot for the whole wave, so N services cost one scan rather
+than N. It spawns twelve scoped workers, sorts results back into configuration order so the dashboard
+does not reshuffle, and attributes memory in priority order: the PID holding the port summed with its
+children, then a process whose executable name matches the service id and only if exactly one does,
+then nothing. A literal zero would claim "uses no memory", which is a claim nobody measured. The card
+renders a dash instead.
+
+**`probes::run`** is the only place that answers "is this up". The poller calls it, the GUI's
+verify-before-add calls it, and nothing else should.
+
+**`state::apply_wave`** turns answers into history. It returns a change only on a real transition, which
+is what stops a flapping service paging every wave. A subtle one: `up` and `degraded` are both
+"answering", so a `degraded` to `up` move is recorded but produces no alert, because alerting on it
+would page for a file one second past its threshold.
+
+**`notify.rs`** collapses silence first (seventeen services going quiet on a node is one message), then
+buffers a digest so a mass outage becomes one page, then applies a hard ceiling of six messages per
+minute so a flapping service cannot silence your phone by filling it. One sink failing never suppresses
+another.
+
+**`ingest::handle_report`** checks the declared length against 64 KB, refuses if this node is not
+head, resolves the token by digest with a constant-time compare, checks the report's node matches the
+token's node, parses, applies. The head's alert routes are attached to every response including 401,
+403, 413 and 503, because the case that most needs a message is the one where the head is not serving.
+
+**`watchdog.rs`** lives on the tail, because only a tail observes the reports it sends. It uses
+monotonic instants rather than wall clock, so a laptop that suspends for two hours does not wake into a
+false alarm. The classification is a type, not string matching, because the difference between a 401
+and a timeout cannot be expressed safely by reading prose.
+
+### Things that will bite you
+
+Every entry here cost real time once.
+
+`index.html`, `sw.js` and `catalog/services.toml` are embedded in the binary at build time. Any change
+to them needs a `cargo build`, and a binary that looks unchanged will silently serve the old shell and
+make a correct fix look broken.
+
+The `hidden` attribute loses to an explicit `display`. One global `[hidden]{display:none !important}`
+is the fix, not per-component overrides.
+
+`sysinfo` on macOS returns an empty command line for every process unless you ask it for the command
+line explicitly, and the probe then finds nothing while every process service reads down. That is why
+the process table comes from `ps -Ao` instead: `sysinfo` cannot read the command line or memory of a
+process owned by another user, so on a real machine most services would be unreadable for no reason a
+user can act on.
+
+`statvfs` over-reports APFS usage about ten times on macOS, so disk comes from `df -k`.
+
+The TLS library panics on first use unless a crypto provider is installed explicitly.
+
+A process probe excludes its own PID and every ancestor. Without that, a probe launched from a shell
+whose command line contains the word matches the shell and every service reads up for ever.
+
+A `process_match` needle is a substring of the whole command line, so a short product name matches the
+backend, the tooling and the shell wrappers around it. Count what it matches before trusting it:
+
+```bash
+ps -Ao args= | grep -F '<needle>' | grep -vF grep | wc -l
+```
+
+Never `cp` over a running binary. Write `.new` and rename.
+
+When code has two entry points, a bug report has to name which one the running binary reaches. The
+poller's process branch once answered from its own snapshot instead of calling the probe dispatcher, so
+WireGuard read down for five and a half hours while the same config, same binary and same data
+answered up through the other path.
+
+### Where to change what
+
+| You want to | Change |
+|---|---|
+| add a probe kind | `probes::run`'s match arm and `PROBES` in `config.rs` |
+| add a notification channel | `SINK_TYPES`, a publisher in `notify.rs`, a branch in the dispatcher, a field in the settings writer, a card in `index.html` |
+| add a service to the catalog | `catalog/services.toml` only |
+| add an API route | the match arm in `server::route` and `DASHBOARD_ROUTES` |
+| change the schema | a new `if version < N` block in `db::init`, bump the constant, and a test that climbs from the previous version |
+| change a setting from the GUI | a key in `settings::apply`, then wire it in `index.html` |
+| change how a service is rendered | `catalog::to_toml`, never a hand-formatted block anywhere else |
+
+### Known gaps
+
+The route test compares the route list against a hardcoded count and against the report-port list, but
+never scans the router's match arms, so a route added to the router without being classified still
+passes. The list is correct today; the check is decorative.
+
+`catalog::Entry::expected_off` is carried all the way to the API and then ignored. The field exists,
+parses and survives the round trip, but nothing consults it when computing uptime. The `ignored` table
+is the working mechanism.
+
+A notification's secret can leak through a transport error, because the HTTP client's error strings
+embed the request URL and Telegram's bot token lives in that URL's path. The token is scrubbed before
+logging. Any future channel that puts a secret in a URL must do the same.
+
+---
+
+## Testing
+
+```bash
+cd rust && cargo test        # 212 tests
+```
+
+Every rule in the invariants table has a test named after it. One test does not check behaviour at all:
+it runs a probe wave and fails if peak memory crosses 50 MB, because a small footprint is the reason
+this port exists and nothing else would notice a regression in it.
+
+### Testing against a live install
+
+Never let a test touch the operator's real database. A temporary `--config` path isolates settings, not
+state, because `db_path` is a separate setting that defaults to the production database. A test that
+ran `passwd --reset` against a live config rewrote the operator's real password three times while every
+run reported success.
+
+```toml
+# own database, own state
+[node]
+id = "test"
+[serve]
+bind = "127.0.0.1"
+port = 8799
+report_port = 8798
+db_path = "/tmp/of-test/status.db"
+```
+
+Also: never run `passwd` against a live config, never call an auth endpoint with write intent as a probe
+(a real login attempt against a live install locks you out after five failures), and kill the child
+before deleting its directory.
+
+---
+
+## Roadmap
+
+Shipped so far:
+
+| Version | What landed |
+|---|---|
+| 0.1 | One binary, one config, five probe kinds, catalog, PWA dashboard |
+| 0.2 | Two machines: head aggregates, tail reports, dual listener |
+| 0.3 | Install and autostart, Settings GUI, service RAM on cards, silence and 413 gates |
+| 0.4 | Role switching as a live setting, pairing with approval, one unit name, discovery |
+| 0.5 | Operator sign-in, listener identity, TLS upload from Settings, scheme discovery |
+| 0.6 | Notification routes in Settings, a dead man's switch, bounded interval |
+| 0.6.1 | Ubuntu 26.04 support, discovery merged on every path, retention that runs |
+| 0.6.2 | Telegram through a BotFather bot |
+| 0.6.3 | SimpleX, built and then withdrawn |
+| 0.6.4 | Thirty days of uptime from an hourly rollup |
+| 0.6.5 | SimpleX deleted entirely; a new service appears without a reload |
+| 0.6.6 | Install writes a default config on a clean machine; bind is a three-way choice |
+| 0.7.0 | Delivery off the poll thread; alerts name devices; web push on both phone platforms; Backup |
+
+**0.7.0 is the current release.** 212 tests, one source tree, macOS and two Linux distributions, two
+published binaries.
+
+Next is 0.7.5: Windows, gated on a machine existing to test against, because Task Scheduler is not
+systemd and a claim without a machine under it is not a claim.
+
+### Deliberately not doing
+
+Decided against, and recorded so they are not re-argued.
+
+Prometheus export: no demand and a second metrics surface to keep correct. Multi-head or failover: one
+head, always; two heads are two dashboards, not a cluster. Container packaging: a container cannot see
+host processes or the host's memory, and the entire point is measuring the real machine.
+Store-and-forward: a buffer is a second database with its own failure modes. A certificate authority:
+the product terminates TLS, it does not issue or renew. A free-form probe builder: the catalog exists so
+that a card means a known thing. Arch Linux: rolling release moves the runtime underneath a static
+binary tested against a snapshot, and the failure mode is subtle rather than loud.
+
+### Open
+
+Windows is scheduled as 0.7.5. Graph granularity, per-service against per-node, is not settled and is
+not urgent. Push client and VAPID storage were settled during 0.7.0 and are recorded in the design
+section above.
+
+---
+
+## Honest limits
+
+Maintained around other work, so issues may sit for a while. GPU utilisation is not available on macOS
+without root, and temperatures need elevation on Windows and lie on some desktops; both report as
+unavailable rather than inventing a number. Process matching is name-based and will occasionally
+surprise you. The catalog is a curated list, not a discovery engine.
+
+It began in Python. That original is frozen on the `python-v0.1` branch and is no longer part of this
+tree. Rust replaced it for distribution: 2.6 MB against 48 MB for a single-file Python executable that
+antivirus software flags. Memory is 8 MB against 40, and the frozen branch is kept as the parity
+reference.
+
+The port was verified against that branch by a harness that lives outside this repository, because its
+golden payloads contain host-specific topology. It compared both builds on the same configuration:
+every endpoint, every service state, every response shape, byte-identical web assets, and a 0.55% pixel
+difference on rendered screenshots, from volatile CPU and latency only.
+
+Every timestamp in the payload and the database is an absolute epoch second, never a local-naive string
+and never milliseconds, so durations subtract directly.

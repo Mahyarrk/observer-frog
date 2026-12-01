@@ -256,7 +256,7 @@ mod tests {
         let msg = Message {
             title: "nginx is down",
             body: "card 3 red",
-            url: "https://192.0.2.1:8770/",
+            url: "https://head.example.net:8770/",
             tag: "nginx",
             urgent: true,
         };
@@ -266,6 +266,6 @@ mod tests {
         .to_string();
         let parsed: serde_json::Value = serde_json::from_str(&body).unwrap();
         assert_eq!(parsed["title"], "nginx is down");
-        assert_eq!(parsed["url"], "https://192.0.2.1:8770/");
+        assert_eq!(parsed["url"], "https://head.example.net:8770/");
     }
 }

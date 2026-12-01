@@ -1148,9 +1148,9 @@ mod tests {
     /// row in `nodes` and nothing had recorded the name the config resolved.
     #[test]
     fn a_self_watched_machine_is_named_not_keyed() {
-        remember_node_name("linux-box");
+        remember_node_name("HeadBox");
         let ev = events_from_changes(&[change("a", "up", "down")], "http://d/", None);
-        assert!(ev[0].message.contains("linux-box"), "{}", ev[0].message);
+        assert!(ev[0].message.contains("HeadBox"), "{}", ev[0].message);
         assert!(!ev[0].message.contains("watchdog"), "{}", ev[0].message);
     }
 
