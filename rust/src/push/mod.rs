@@ -15,6 +15,7 @@
 pub mod backend;
 pub mod keystore;
 pub mod payload;
+pub mod send;
 pub mod vapid;
 
 use std::sync::Once;
