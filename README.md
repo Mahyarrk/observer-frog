@@ -17,9 +17,9 @@ then run it once to write a default config:
 
 ```bash
 # Linux x86-64 (statically linked, no glibc needed)
-chmod +x observer-frog-x86_64-unknown-linux-musl
+chmod +x of-linux-x86_64
 mkdir -p ~/.local/bin
-mv observer-frog-x86_64-unknown-linux-musl ~/.local/bin/observer-frog
+mv of-linux-x86_64 ~/.local/bin/observer-frog
 ~/.local/bin/observer-frog
 ```
 
