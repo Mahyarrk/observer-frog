@@ -24,6 +24,28 @@ pub const QUEUE_DEPTH: usize = 8;
 /// device is unreachable, and the delivery thread should not sit on a dead phone.
 pub const PUSH_TIMEOUT_S: u64 = 4;
 
+/// The notification tag for one event: the service id when there is one, else the marker.
+///
+/// Deliberately not `tags.first()`: the first tag is the emoji that tells the app which icon to
+/// draw, and it is identical for every outage. Two events sharing a tag replace each other on the
+/// device, so an outage and its recovery would collapse into a single notification.
+pub fn tag_for(event: &Event) -> String { push_tag(event) }
+
+fn push_tag(event: &Event) -> String {
+    // The service id is the last tag when a marker precedes it; for node-level messages it is the
+    // node id. Either way it names the thing the operator thinks about.
+    let subject = match event.tags.len() {
+        0 => "observer-frog".to_string(),
+        1 => event.tags[0].clone(),
+        _ => event.tags[event.tags.len() - 1].clone(),
+    };
+    // The direction is part of the identity. Without it an outage and its recovery share a slot
+    // and the second replaces the first, so a phone that was asleep shows only "recovered" and
+    // never "is down" — the one fact that mattered.
+    let direction = if event.priority >= PRIORITY_OUTAGE { "down" } else { "up" };
+    format!("{subject}-{direction}")
+}
+
 /// The `sub` claim every push carries — a contact the push service can hold the sender to.
 ///
 /// This is a URL, not a `mailto:` with a made-up domain. Apple rejects `mailto:...@localhost` with
@@ -998,7 +1020,12 @@ fn deliver_one(
                 // The LAN URL, always. `event.click` is built from the configured bind and port,
                 // which is the address the dashboard actually serves.
                 url: &event.click,
-                tag: event.tags.first().map(|s| s.as_str()).unwrap_or("observer-frog"),
+                // Per-service, per-direction. `tags.first()` was the emoji marker — the same
+                // string for every outage — so a down and its recovery collided in one slot and
+                // the phone kept only the second. The service id is what a person recognises and
+                // what keeps two services' alerts distinct.
+                tag: &push_tag(event),
+                urgent: event.priority >= PRIORITY_OUTAGE,
             };
             let outcomes = crate::push::send::send_all(
                 db,

@@ -1221,6 +1221,7 @@ fn route(
                         cfg.bind, cfg.port
                     ),
                     tag: "observer-frog-test",
+                    urgent: false,
                 };
                 eprintln!("push test: sending to subscriptions in {:?}", app.cfg.db_path.display());
                 let outcomes = crate::push::send::send_all(
