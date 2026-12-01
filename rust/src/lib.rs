@@ -1,6 +1,7 @@
 //! Library root: every module is reachable for tests and for the binary.
 
 pub mod auth;
+pub mod backup;
 pub mod catalog;
 pub mod config;
 pub mod db;
@@ -14,6 +15,7 @@ pub mod notify;
 pub mod pair;
 pub mod poller;
 pub mod probes;
+pub mod push;
 pub mod runtime;
 pub mod server;
 pub mod silence;
