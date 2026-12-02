@@ -297,6 +297,13 @@ pub fn push_mark_delivered(path: &Path, endpoint_hash: &str, ts: i64) -> rusqlit
 }
 
 pub fn node_label(db_path: &Path, node_id: &str) -> Option<String> {
+    // The name the operator set in Settings lives in `settings`, and the row for this machine is
+    // synthesised rather than stored, so `nodes.display_name` is empty for it. Reading only that
+    // column printed the raw hostname (`some-machine.local`) in every silence alert.
+    let chosen = display_name(db_path, node_id);
+    if !chosen.trim().is_empty() {
+        return Some(chosen);
+    }
     let conn = connect(db_path).ok()?;
     let mut stmt = conn
         .prepare("SELECT display_name, reported_name, name FROM nodes WHERE node_id = ?1")

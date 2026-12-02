@@ -133,11 +133,12 @@ pub fn events_from_changes(changes: &[Change], dashboard_url: &str, db_path: Opt
         let count = silent.len();
         let label = device_of(db_path, node);
         events.push(Event {
-            title: format!("{label} stopped reporting"),
+            title: format!("🔴 {label} stopped reporting"),
             head: String::new(),
+            // Same three lines as a service outage: what, which device, when.
             message: format!(
-                "{count} service(s) marked unavailable\n{label} · no report within {} intervals",
-                crate::silence::SILENCE_INTERVALS
+                "{count} service(s) marked unavailable\n🖥️ {label}\n🕐 {}",
+                stamp_of(silent[0].ts)
             ),
             priority: PRIORITY_OUTAGE,
             tags: vec!["grey_question".into(), node.clone()],
@@ -154,9 +155,13 @@ pub fn events_from_changes(changes: &[Change], dashboard_url: &str, db_path: Opt
         let node = &back[0].node_id;
         let label = device_of(db_path, node);
         events.push(Event {
-            title: format!("{label} is reporting again"),
+            title: format!("🟢 {label} is reporting again"),
             head: String::new(),
-            message: format!("{} service(s) recovered on {label}", back.len()),
+            message: format!(
+                "{} service(s) recovered\n🖥️ {label}\n🕐 {}",
+                back.len(),
+                stamp_of(back[0].ts)
+            ),
             priority: PRIORITY_RECOVERY,
             tags: vec!["white_check_mark".into(), node.clone()],
             click: dashboard_url.to_string(),
@@ -1216,6 +1221,88 @@ fn deliver_one(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A node-level change, for the silence path: these are not per-service alerts.
+    fn node_change(node: &str, svc: &str, from: &str, to: &str, ts: i64) -> Change {
+        Change {
+            node_id: node.into(),
+            service_id: svc.into(),
+            name: svc.into(),
+            group: "Test".into(),
+            from_state: from.into(),
+            to_state: to.into(),
+            detail: String::new(),
+            ts,
+            ignored: false,
+            first_sighting: false,
+        }
+    }
+
+    /// A silence alert must name the device and the time, like every other alert does.
+    ///
+    /// Broken until 0.7.7: the silence path was the only one that skipped the emoji header and the
+    /// timestamp, so it read "mac-box stopped reporting" while a service alert read "🔴 Vaultwarden is
+    /// down / 🖥️ linux-box / 🕐 23:53".
+    #[test]
+    fn a_silence_alert_names_the_device_and_the_time() {
+        let ts = 1796226000;
+        let changes = vec![
+            node_change("mac-box", "a", "up", "unavailable", ts),
+            node_change("mac-box", "b", "up", "unavailable", ts),
+        ];
+        let ev = events_from_changes(&changes, "http://head/", None);
+        let down = ev.iter().find(|e| e.title.contains("stopped reporting")).expect("a silence alert");
+
+        assert!(down.title.starts_with("🔴"), "outage needs the red marker: {}", down.title);
+        assert!(down.message.contains("🖥️ "), "must name the device: {}", down.message);
+        assert!(down.message.contains("🕐 "), "must carry the time: {}", down.message);
+        assert!(down.message.contains("2 service(s)"), "must keep the count: {}", down.message);
+
+        // And the recovery reads the same way.
+        let back = vec![
+            node_change("mac-box", "a", "unavailable", "up", ts),
+            node_change("mac-box", "b", "unavailable", "up", ts),
+        ];
+        let ev2 = events_from_changes(&back, "http://head/", None);
+        let up = ev2.iter().find(|e| e.title.contains("reporting again")).expect("a recovery alert");
+        assert!(up.title.starts_with("🟢"), "recovery needs the green marker: {}", up.title);
+        assert!(up.message.contains("🖥️ "), "must name the device: {}", up.message);
+        assert!(up.message.contains("🕐 "), "must carry the time: {}", up.message);
+    }
+
+    /// The name on an alert is the one the operator chose in Settings.
+    ///
+    /// Broken until 0.7.7: `node_label` read `nodes.display_name`, but 0.7.1 moved names into the
+    /// `settings` table and the row for this machine is synthesised rather than stored. The lookup
+    /// always missed, so alerts printed the raw hostname instead of the chosen name.
+    #[test]
+    fn an_alert_uses_the_name_from_settings() {
+        let dir = std::env::temp_dir().join(format!("of-name-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = dir.join("status.db");
+        let _ = std::fs::remove_file(&db);
+        crate::db::init(&db).unwrap();
+        crate::db::set_display_name(&db, "mac-box", "Workshop").unwrap();
+
+        assert_eq!(device_of(Some(&db), "mac-box"), "Workshop");
+
+        let ts = 1796226000;
+        let changes = vec![node_change("mac-box", "a", "up", "unavailable", ts)];
+        let ev = events_from_changes(&changes, "http://head/", Some(&db));
+        let down = ev.iter().find(|e| e.title.contains("stopped reporting")).expect("a silence alert");
+        assert!(
+            down.title.contains("Workshop"),
+            "the chosen name must win over the hostname: {}",
+            down.title
+        );
+        assert!(
+            !down.title.contains("mac-box"),
+            "the node id is a database key, never a label: {}",
+            down.title
+        );
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
 
     /// D2: the count in a burst alert must be the number that actually failed.
     ///
