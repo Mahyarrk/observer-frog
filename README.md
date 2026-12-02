@@ -64,6 +64,24 @@ Never copy over a running binary: write `.new` and rename, which is what `instal
 An update never changes a setting. New options ship with a default that reproduces what you had, and
 values you set are left alone.
 
+## Uninstall
+
+```bash
+observer-frog uninstall
+```
+
+That removes autostart, the binary, and everything the tool stored: the state directory with the
+database and keys, and the config file. Safe to run twice.
+
+To keep your history for a later reinstall, keep the data:
+
+```bash
+observer-frog uninstall --keep-data
+```
+
+A copy of the binary you put somewhere yourself, such as `~/.local/bin/observer-frog`, is not deleted;
+the output names the path.
+
 ## Two machines
 
 Any copy can be a head or a tail, and it is a setting rather than a separate install. A head collects
