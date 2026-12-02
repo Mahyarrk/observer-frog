@@ -55,7 +55,9 @@ fn run(args: &[String]) -> i32 {
         Some("enrol") => cmd_enrol(&cfg, args),
         Some("report") => cmd_report(&cfg, args),
         Some("install") => observer_frog::install::install(&cfg, config_path.as_deref()),
-        Some("uninstall") => observer_frog::install::uninstall(&cfg),
+        Some("uninstall") => {
+            observer_frog::install::uninstall(&cfg, args.iter().any(|a| a == "--keep-data"))
+        }
         Some("serve") | None => cmd_serve(&cfg, args, config_path),
         Some("status") => cmd_status(&cfg),
         Some("passwd") => cmd_passwd(&cfg, args),
@@ -183,7 +185,7 @@ commands:
   metrics    print this machine's status line (no server)
   enrol      register a node and its token (token from env, never the config)
   install    run this binary at boot (LaunchAgent on macOS, user unit on Linux)
-  uninstall  stop running at boot, and remove the unit
+  uninstall  remove autostart, the binary, and everything it stored (--keep-data keeps the data)
   report     one-shot: probe this machine and post to a head
   serve      serve, report, or both — decided by `serve` and `report_to` in the config
                (the default when no command is given)

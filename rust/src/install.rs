@@ -351,7 +351,16 @@ pub fn install(cfg: &config::Config, config_path: Option<&Path>) -> i32 {
 }
 
 /// `observer-frog uninstall`: stop being a service. Idempotent.
-pub fn uninstall(cfg: &config::Config) -> i32 {
+/// Remove a directory tree if it exists. Missing is success: uninstall must be safe to run twice.
+fn remove_dir_if_present(dir: &Path) -> Result<bool, String> {
+    if !dir.exists() {
+        return Ok(false);
+    }
+    fs::remove_dir_all(dir).map_err(|e| format!("cannot remove {}: {e}", dir.display()))?;
+    Ok(true)
+}
+
+pub fn uninstall(cfg: &config::Config, keep_data: bool) -> i32 {
     let role = role_of(cfg);
     let unit = match unit_path(&role) {
         Ok(p) => p,
@@ -387,8 +396,47 @@ pub fn uninstall(cfg: &config::Config) -> i32 {
     if !removed_any {
         println!("nothing installed for role {role}; nothing to remove");
     }
+
+    // The state directory holds the stable binary, so this also finishes the job `install` started.
+    let bin = stable_binary();
+    if bin.exists() {
+        match fs::remove_file(&bin) {
+            Ok(_) => println!("removed {}", bin.display()),
+            // A running executable cannot be deleted on Windows; everywhere else it can.
+            Err(e) => eprintln!("cannot remove {}: {e}", bin.display()),
+        }
+    }
+
+    let mut rc = 0;
+    if keep_data {
+        println!("kept {} (--keep-data)", config::state_home().display());
+        println!("kept {}", config::default_path().display());
+    } else {
+        // On macOS the two are the same directory, so the second call finds nothing and says nothing.
+        for dir in [config::state_home(), config::config_home()] {
+            match remove_dir_if_present(&dir) {
+                Ok(true) => println!("removed {}", dir.display()),
+                Ok(false) => {}
+                Err(e) => {
+                    eprintln!("{e}");
+                    rc = 1;
+                }
+            }
+        }
+    }
+
+    // A copy outside the state directory was put there by hand, so it is named, not deleted.
+    if let Ok(self_path) = std::env::current_exe() {
+        if self_path.exists() && self_path != bin {
+            println!(
+                "this binary is still at {}; observer-frog did not put it there, so remove it yourself",
+                self_path.display()
+            );
+        }
+    }
+
     println!("autostart is off");
-    0
+    rc
 }
 
 /// Is autostart actually on?
@@ -505,6 +553,21 @@ fn is_running(_role: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_state_directory_is_removed_and_a_second_pass_is_harmless() {
+        let dir = std::env::temp_dir().join(format!("of-uninstall-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("nested")).unwrap();
+        fs::write(dir.join("status.db"), b"x").unwrap();
+        fs::write(dir.join("nested/vapid.pem"), b"y").unwrap();
+
+        assert_eq!(remove_dir_if_present(&dir), Ok(true), "a populated tree must go");
+
+        // Uninstall has to be safe to run twice: the macOS state and config directories are the same
+        // path, so the second call always finds nothing.
+        assert_eq!(remove_dir_if_present(&dir), Ok(false), "a missing tree is not an error");
+    }
 
     #[test]
     fn the_unit_names_the_binary_and_the_config() {

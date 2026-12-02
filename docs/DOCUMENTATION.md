@@ -116,6 +116,30 @@ your interval or rewrote a chosen value has taken a decision that was not its to
 
 ---
 
+## Uninstall
+
+```bash
+observer-frog uninstall
+```
+
+Removes autostart, the binary at the stable path, and everything the tool stored: the state directory
+with the database, the VAPID key and any TLS material, and the config file. Running it where nothing
+is installed is not an error, so it is safe to repeat.
+
+```bash
+observer-frog uninstall --keep-data
+```
+
+Keeps the state directory and the config, and still removes autostart and the binary. Use it when you
+plan to reinstall: the database holds your history, your pairings and your ignored services, and none
+of that is rebuilt from scratch.
+
+A copy of the binary you placed somewhere yourself, such as `~/.local/bin/observer-frog`, is not
+deleted; the output names the path so you can remove it.
+
+---
+
+
 ## How a node works
 
 Every copy runs the same code. Two settings decide what leaves the machine:
@@ -980,7 +1004,7 @@ Shipped so far:
 | 0.7.1 | A device name set in Settings now persists, including for the head's own machine |
 | 0.7.5 | Custom HTTP services and push monitors; pause windows; re-alerting; certificate expiry; status codes as a list |
 | 0.7.6 | Burst alerts name the device and the time; the chart refetches when the node changes |
-| 0.7.7 | Catalog ports match each project's own default; release binaries no longer carry a home path |
+| 0.7.7 | Catalog ports match each project's own default; uninstall removes what it installed |
 
 **0.7.7 is the current release.** 238 tests, one source tree, macOS and two Linux distributions, two
 published binaries.
