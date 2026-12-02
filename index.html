@@ -2039,6 +2039,7 @@
     .chart .ch-up   { fill: var(--up-color, #2e9e63); opacity: .75; }
     .chart .ch-deg  { fill: var(--degraded-color, #c98a1a); opacity: .85; }
     .chart .ch-down { fill: var(--down-color, #c8433f); opacity: .9; }
+    .chart .ch-gap  { fill: var(--muted-foreground, #64748b); opacity: .22; }
     .chart .ch-lat  { fill: none; stroke: var(--foreground); stroke-width: 1; opacity: .55; vector-effect: non-scaling-stroke; }
     .chart-key {
       display: flex; flex-wrap: wrap; gap: 10px; margin-top: 6px;
@@ -2050,6 +2051,7 @@
     .ch-key.ch-up   { background: var(--up-color, #2e9e63); }
     .ch-key.ch-deg  { background: var(--degraded-color, #c98a1a); }
     .ch-key.ch-down { background: var(--down-color, #c8433f); }
+    .ch-key.ch-gap  { background: var(--muted-foreground, #64748b); opacity: .55; }
     .ch-key.ch-lat-key { background: var(--foreground); opacity: .55; height: 2px; }
     .chart-empty { margin: 8px 0 0; font-size: 11px; color: var(--muted-foreground); }
 
@@ -2805,7 +2807,7 @@
       const API_BASE = (window.location.pathname.replace(/\/$/, '') || '');
       // Bump on every shell change. Declared before first use: a `const` referenced above its
       // declaration throws a TDZ error and takes the whole script down (it did).
-      const BUILD = 'of-101';
+      const BUILD = 'of-102';
       // Show the address actually in use, not a baked-in host.
       (function () {
         const el = document.getElementById('brand-url');
@@ -3282,8 +3284,10 @@
         }
         const W = 320, H = 54, PAD = 2;
         const pts = series.points.slice().sort((a, b) => a.hour_ts - b.hour_ts);
-        const firstHour = pts[0].hour_ts;
-        const spanHours = Math.max(1, (pts[pts.length - 1].hour_ts - firstHour) / 3600 + 1);
+        // The window is whatever the label says it is, anchored at the newest hour.
+        const spanHours = Math.max(1, series.window_hours || 24);
+        const lastHour = pts[pts.length - 1].hour_ts;
+        const firstHour = lastHour - (spanHours - 1) * 3600;
 
         // One column per hour until a column would be thinner than a couple of pixels, then merge.
         const COLS = Math.max(1, Math.min(Math.round(spanHours), 120));
@@ -3294,8 +3298,9 @@
         for (let i = 0; i < COLS; i++) cols.push({ up: 0, deg: 0, down: 0, lat: 0, latN: 0 });
 
         for (const p of pts) {
-          let c = Math.floor((p.hour_ts - firstHour) / 3600 / perCol);
-          if (c < 0) c = 0;
+          const rel = (p.hour_ts - firstHour) / 3600;
+          if (rel < 0) continue; // older than the window: the label would be a lie if it were drawn
+          let c = Math.floor(rel / perCol);
           if (c >= COLS) c = COLS - 1;
           const b = cols[c];
           b.up += p.up || 0;
@@ -3314,7 +3319,12 @@
           const b = cols[i];
           const total = b.up + b.deg + b.down;
           const x = PAD + i * step;
-          if (total > 0) {
+          if (total === 0) {
+            // An hour with no measurement is grey, not blank: blank reads as "nothing to see",
+            // grey says the tool was not watching.
+            bars.push('<rect class="ch-gap" x="' + x.toFixed(2) + '" y="0" width="' +
+                      step.toFixed(2) + '" height="' + H + '"/>');
+          } else {
             // Stacked, down at the bottom so a red sliver is visible against the baseline.
             let y = H;
             const seg = (count, cls) => {
@@ -3342,9 +3352,7 @@
         if (cur.length > 1) segs.push(cur.join(' '));
         const lines = segs.map((p) => '<polyline class="ch-lat" points="' + p + '"/>').join('');
 
-        const label = spanHours >= 48
-          ? Math.round(spanHours / 24) + ' days'
-          : Math.round(spanHours) + ' hours';
+        const label = series.span_label || Math.round(spanHours) + ' hours';
         return '<div class="chart-wrap">' +
           '<svg class="chart" viewBox="0 0 ' + W + ' ' + H + '" preserveAspectRatio="none" role="img" ' +
           'aria-label="Uptime and latency over the last ' + label + '">' +
@@ -3354,6 +3362,7 @@
             '<span><i class="ch-key ch-up"></i>up</span>' +
             '<span><i class="ch-key ch-deg"></i>degraded</span>' +
             '<span><i class="ch-key ch-down"></i>down</span>' +
+            '<span><i class="ch-key ch-gap"></i>no data</span>' +
             '<span><i class="ch-key ch-lat-key"></i>latency' +
               (maxLat ? ' (max ' + Math.round(maxLat) + ' ms)' : '') + '</span>' +
           '</div>' +
@@ -3483,9 +3492,14 @@
           for (const s of d.series.services) {
             // The span actually present, which is what the chart draws and the label reports.
             const pts = Array.isArray(s.points) ? s.points.slice().sort((a, b) => a.hour_ts - b.hour_ts) : [];
-            s.span_hours = pts.length
+            const raw = pts.length
               ? Math.max(1, (pts[pts.length - 1].hour_ts - pts[0].hour_ts) / 3600 + 1)
               : 0;
+            // One number drives both the label and the drawn window, so "Last 7 days" covers
+            // exactly seven days instead of the 6.9 that happened to be recorded.
+            const wholeDays = Math.max(1, Math.round(raw / 24));
+            s.window_hours = raw >= 48 ? wholeDays * 24 : Math.round(raw);
+            s.span_label = raw >= 48 ? wholeDays + ' days' : s.window_hours + ' hours';
             next.set(s.service_id, s);
           }
           seriesById = next;
@@ -3658,10 +3672,7 @@
             let chartHtml = '';
             const svcSeries = seriesById.get(svc.id);
             if (svcSeries) {
-              const span = svcSeries.span_hours || 0;
-              const spanLabel = span >= 48
-                ? Math.round(span / 24) + ' days'
-                : Math.round(span) + ' hours';
+              const spanLabel = svcSeries.span_label || '24 hours';
               chartHtml = `
                 <details class="card-chart" data-service="${escapeHtml(svc.id)}"${openCharts.has(svc.id) ? ' open' : ''}>
                   <summary>
