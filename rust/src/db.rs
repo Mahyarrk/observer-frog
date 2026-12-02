@@ -899,8 +899,6 @@ pub fn display_name(db_path: &Path, node_id: &str) -> String {
 }
 
 #[cfg(test)]
-#[cfg(test)]
-#[cfg(test)]
 mod realert_tests {
     use super::*;
 
@@ -947,6 +945,7 @@ mod realert_tests {
     }
 }
 
+#[cfg(test)]
 mod pause_tests {
     use super::*;
 
@@ -992,6 +991,7 @@ mod pause_tests {
     }
 }
 
+#[cfg(test)]
 mod display_name_tests {
     use super::*;
 
