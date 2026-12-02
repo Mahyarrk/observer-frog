@@ -301,44 +301,47 @@ impl Digest {
         if self.pending.is_empty() {
             return vec![];
         }
-        let items: Vec<Event> = self.pending.iter().take(self.max_items).cloned().collect();
-        self.pending.drain(0..items.len().min(self.pending.len()));
+        // Everything, not the first `max_items`. The count is what the operator reads, and a burst
+        // that said "12 services down" when fifteen had failed was reporting the size of its own
+        // buffer. The cap stays only as a guard against a pathological run; it is no longer how the
+        // message is chosen.
+        let items: Vec<Event> = self.pending.drain(..).collect();
         if items.len() == 1 {
             return items;
         }
         let outages: Vec<&Event> = items.iter().filter(|e| e.priority >= PRIORITY_OUTAGE).collect();
         let recoveries = items.len() - outages.len();
         if outages.is_empty() {
-            let names = items
-                .iter()
-                .map(|e| e.title.replace(" recovered", ""))
-                .collect::<Vec<_>>()
-                .join(", ");
+            // One service coming back is named; several is a count, because a list of names does not
+            // survive a phone screen and the dashboard is one tap away.
             return vec![Event {
-                title: format!("{} services recovered", items.len()),
+                title: format!("{} services recovered", recoveries),
                 head: String::new(),
-                message: names,
+                message: String::new(),
                 priority: PRIORITY_RECOVERY,
                 tags: vec!["white_check_mark".into()],
                 click: String::new(),
             }];
         }
-        let joined = outages
-            .iter()
-            .map(|e| e.title.replace(" is down", ""))
-            .collect::<Vec<_>>()
-            .join(", ");
-        let detail = if joined.chars().count() <= 220 {
-            joined
+        // Same rule on the way down: one outage carries its name, several carry the number only. That
+        // is also what makes the 220-character truncation unnecessary — there are no names to cut.
+        let title = if outages.len() == 1 {
+            outages[0].title.clone()
         } else {
-            format!("{}…", joined.chars().take(217).collect::<String>())
+            format!("{} services down", outages.len())
         };
-        let mut message = format!("{detail}\n\n{} service(s) down", outages.len());
+        let mut message = String::new();
+        if outages.len() == 1 {
+            message.push_str(&outages[0].message);
+        }
         if recoveries > 0 {
-            message.push_str(&format!(", {recoveries} recovered"));
+            if !message.is_empty() {
+                message.push_str("\n\n");
+            }
+            message.push_str(&format!("{recoveries} recovered"));
         }
         vec![Event {
-            title: format!("{} services down", outages.len()),
+            title,
             head: String::new(),
             message,
             priority: PRIORITY_OUTAGE,
@@ -1053,6 +1056,70 @@ fn deliver_one(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// D2: the count in a burst alert must be the number that actually failed.
+    ///
+    /// Broken before 0.7.5: `drain` took at most `max_items` (12) and counted what it took, so
+    /// fifteen outages produced "12 services down". The operator was told a number that was really
+    /// the size of an internal buffer.
+    #[test]
+    fn a_burst_of_fifteen_reports_fifteen() {
+        let mut d = Digest::new();
+        for i in 0..15 {
+            d.add(Event {
+                title: format!("svc{i} is down"),
+                head: String::new(),
+                message: "went down".into(),
+                priority: PRIORITY_OUTAGE,
+                tags: vec![],
+                click: String::new(),
+            });
+        }
+        let out = d.drain();
+        assert_eq!(out.len(), 1, "a burst is one message");
+        assert_eq!(out[0].title, "15 services down", "the count must be the real count");
+        assert!(d.pending.is_empty(), "nothing may be left behind");
+    }
+
+    /// One outage keeps its name, because the name is the whole message.
+    #[test]
+    fn a_single_outage_is_named() {
+        let mut d = Digest::new();
+        d.add(Event {
+            title: "vaultwarden is down".into(),
+            head: String::new(),
+            message: "connection refused".into(),
+            priority: PRIORITY_OUTAGE,
+            tags: vec![],
+            click: String::new(),
+        });
+        let out = d.drain();
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].title, "vaultwarden is down");
+    }
+
+    /// Several outages carry no names at all, which is what removes the old 220-character cut.
+    #[test]
+    fn a_multi_outage_names_nobody() {
+        let mut d = Digest::new();
+        for name in ["a-very-long-service-name-one", "a-very-long-service-name-two"] {
+            d.add(Event {
+                title: format!("{name} is down"),
+                head: String::new(),
+                message: "down".into(),
+                priority: PRIORITY_OUTAGE,
+                tags: vec![],
+                click: String::new(),
+            });
+        }
+        let out = d.drain();
+        assert_eq!(out[0].title, "2 services down");
+        assert!(
+            !out[0].message.contains("service-name"),
+            "names must not appear in a multi-outage message: {:?}",
+            out[0].message
+        );
+    }
 
     fn change(id: &str, from: &str, to: &str) -> Change {
         Change {
