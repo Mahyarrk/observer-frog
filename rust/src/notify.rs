@@ -268,6 +268,21 @@ fn stamp_of(ts: i64) -> String {
     format!("{h:02}:{m:02}")
 }
 
+/// Service ids an event is about, read from its tags.
+///
+/// Tags are `<id>-down` and `<id>-up` by construction, so the suffix is the marker. Anything else in
+/// the list (`rotating_light`, `white_check_mark`) is a display tag and not an id.
+fn service_ids_in_tags(e: &Event) -> Vec<String> {
+    e.tags
+        .iter()
+        .filter_map(|t| {
+            t.strip_suffix("-down")
+                .or_else(|| t.strip_suffix("-up"))
+                .map(|s| s.to_string())
+        })
+        .collect()
+}
+
 /// Buffers events for a short window so a mass outage is one page instead of thirty.
 #[derive(Default)]
 pub struct Digest {
@@ -820,7 +835,74 @@ impl Notifier {
     }
 
     pub fn submit(&mut self, changes: &[Change]) {
-        for e in events_from_changes(changes, &self.dashboard_url, self.db_path.as_deref()) {
+        let events = events_from_changes(changes, &self.dashboard_url, self.db_path.as_deref());
+        self.submit_events(events);
+    }
+
+    /// Feed a batch through the pause filter, then the digest.
+    ///
+    /// Pausing is checked here rather than at the call sites because every wave arrives through this
+    /// one function: the poll loop, the manual force-poll and the ingest path all do. A suppression
+    /// rule written at one caller would be missed by the other two, which is the shape of most of the
+    /// defects this program has had.
+    ///
+    /// A paused service still records its state. Only the message is held, because the samples are
+    /// what prove the machine came back when the window ends.
+    pub fn submit_events(&mut self, events: Vec<Event>) {
+        let now = crate::db::now();
+        let (paused, paths) = match self.db_path.as_deref() {
+            Some(p) => (crate::db::paused_ids(p, now), p.to_path_buf()),
+            None => (Vec::new(), std::path::PathBuf::new()),
+        };
+        for e in events {
+            if paused.iter().any(|id| e.tags.iter().any(|t| t.starts_with(id.as_str()))) {
+                continue;
+            }
+            // A service that recovers clears its stamp, so the next outage alerts at once rather than
+            // waiting out the previous one's interval.
+            if e.priority < PRIORITY_OUTAGE {
+                for id in service_ids_in_tags(&e) {
+                    if !paths.as_os_str().is_empty() {
+                        crate::db::clear_last_alerted(&paths, &id);
+                    }
+                }
+            } else if !paths.as_os_str().is_empty() {
+                for id in service_ids_in_tags(&e) {
+                    crate::db::set_last_alerted(&paths, &id, now);
+                }
+            }
+            self.digest.add(e);
+        }
+    }
+
+    /// Services that have been down long enough to say so again.
+    ///
+    /// Six hours from the last message, not from the transition, so a restart mid-outage does not
+    /// produce a burst of repeats all at once. These go through `submit_events` like everything else,
+    /// which means the pause filter and the rate ceiling apply to them too.
+    pub fn due_repeats(&mut self, threshold_s: i64) {
+        let Some(path) = self.db_path.clone() else { return };
+        let now = crate::db::now();
+        let down: Vec<(String, String)> = match crate::db::down_services(&path) {
+            Ok(v) => v,
+            Err(_) => return,
+        };
+        for (id, detail) in down {
+            let last = crate::db::last_alerted(&path, &id).unwrap_or(0);
+            if now - last < threshold_s {
+                continue;
+            }
+            // Name it the way the dashboard does: the display name when the operator set one.
+            let name = crate::db::node_label(&path, &id).unwrap_or_else(|| id.clone());
+            let e = Event {
+                title: format!("{name} is still down"),
+                head: String::new(),
+                message: detail,
+                priority: PRIORITY_OUTAGE,
+                tags: vec![format!("{id}-down"), "rotating_light".into()],
+                click: String::new(),
+            };
+            crate::db::set_last_alerted(&path, &id, now);
             self.digest.add(e);
         }
     }

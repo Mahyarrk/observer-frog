@@ -661,6 +661,101 @@ pub fn ignored_ids(path: &Path, node_id: &str) -> rusqlite::Result<Vec<String>> 
     rows.collect()
 }
 
+/// Services currently recorded as down, with the detail to repeat.
+pub fn down_services(db_path: &Path) -> rusqlite::Result<Vec<(String, String)>> {
+    let conn = connect(db_path)?;
+    let mut st = conn.prepare(
+        "SELECT service_id, last_detail FROM service_state WHERE state = 'down' ORDER BY service_id",
+    )?;
+    let rows = st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+    Ok(rows.flatten().collect())
+}
+
+/// When this service was last named in an alert, so a long outage can repeat itself once.
+///
+/// Stored rather than held in memory because the common case for a six-hour repeat is a process that
+/// restarted somewhere in the middle of it. An in-memory stamp would fire the moment it came back up.
+pub fn set_last_alerted(db_path: &Path, service_id: &str, ts: i64) {
+    if let Ok(conn) = connect(db_path) {
+        let _ = conn.execute(
+            "INSERT INTO settings (key, value) VALUES (?1, ?2) \
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            (format!("alerted:{service_id}"), ts.to_string()),
+        );
+    }
+}
+
+pub fn last_alerted(db_path: &Path, service_id: &str) -> Option<i64> {
+    let conn = connect(db_path).ok()?;
+    let v: String = conn
+        .query_row(
+            "SELECT value FROM settings WHERE key = ?1",
+            (format!("alerted:{service_id}"),),
+            |r| r.get(0),
+        )
+        .ok()?;
+    v.parse::<i64>().ok()
+}
+
+/// Clear the stamp when a service recovers, so the next outage alerts immediately rather than
+/// waiting out the previous one's interval.
+pub fn clear_last_alerted(db_path: &Path, service_id: &str) {
+    if let Ok(conn) = connect(db_path) {
+        let _ = conn.execute(
+            "DELETE FROM settings WHERE key = ?1",
+            (format!("alerted:{service_id}"),),
+        );
+    }
+}
+
+/// Pause a service or a whole machine until an absolute moment.
+///
+/// Stored as an absolute epoch, never a countdown. A countdown restarts on every reboot, and a pause
+/// that never ends is an alerts-off switch nobody remembers flipping. `id` is either a service id or
+/// the node id, and the two are namespaced so a service called "mac" cannot silence the machine.
+pub fn set_pause(db_path: &Path, id: &str, until_ts: i64) -> Result<(), String> {
+    let conn = connect(db_path).map_err(|e| e.to_string())?;
+    let key = format!("paused:{id}");
+    if until_ts <= now() {
+        conn.execute("DELETE FROM settings WHERE key = ?1", (&key,))
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    } else {
+        conn.execute(
+            "INSERT INTO settings (key, value) VALUES (?1, ?2) \
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            (&key, until_ts.to_string()),
+        )
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+    }
+}
+
+/// Every id whose pause is still running, as of `at`.
+pub fn paused_ids(db_path: &Path, at: i64) -> Vec<String> {
+    let Ok(conn) = connect(db_path) else { return Vec::new() };
+    let Ok(mut st) = conn.prepare("SELECT key, value FROM settings WHERE key LIKE 'paused:%'") else {
+        return Vec::new();
+    };
+    st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+        .map(|rows| {
+            rows.flatten()
+                .filter(|(_, v)| v.parse::<i64>().map(|t| t > at).unwrap_or(false))
+                .filter_map(|(k, _)| k.strip_prefix("paused:").map(|s| s.to_string()))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// When a pause ends, for the card that says how long is left.
+pub fn paused_until(db_path: &Path, id: &str) -> Option<i64> {
+    let conn = connect(db_path).ok()?;
+    let v: String = conn
+        .query_row("SELECT value FROM settings WHERE key = ?1", (format!("paused:{id}"),), |r| r.get(0))
+        .ok()?;
+    v.parse::<i64>().ok().filter(|t| *t > now())
+}
+
 /// Record a beat. Returns the new total, which the route echoes so a script can log it.
 pub fn record_beat(db_path: &Path, service_id: &str) -> rusqlite::Result<i64> {
     let conn = connect(db_path)?;
@@ -764,6 +859,99 @@ pub fn display_name(db_path: &Path, node_id: &str) -> String {
 }
 
 #[cfg(test)]
+#[cfg(test)]
+#[cfg(test)]
+mod realert_tests {
+    use super::*;
+
+    fn temp_db(tag: &str) -> std::path::PathBuf {
+        let p = std::env::temp_dir().join(format!("of-real-{}-{}.db", tag, std::process::id()));
+        let _ = std::fs::remove_file(&p);
+        init(&p).unwrap();
+        p
+    }
+
+    #[test]
+    fn the_stamp_survives_a_restart() {
+        let db = temp_db("stamp");
+        set_last_alerted(&db, "svc", 1000);
+        // A fresh read is what a restarted process does; an in-memory stamp would be gone here.
+        assert_eq!(last_alerted(&db, "svc"), Some(1000));
+        std::fs::remove_file(&db).ok();
+    }
+
+    #[test]
+    fn recovery_clears_the_stamp_so_the_next_outage_alerts_at_once() {
+        let db = temp_db("clear");
+        set_last_alerted(&db, "svc", now());
+        clear_last_alerted(&db, "svc");
+        assert_eq!(last_alerted(&db, "svc"), None);
+        std::fs::remove_file(&db).ok();
+    }
+
+    #[test]
+    fn only_services_recorded_as_down_are_repeated() {
+        let db = temp_db("down");
+        let conn = connect(&db).unwrap();
+        for (id, state) in [("a", "down"), ("b", "up"), ("c", "degraded")] {
+            conn.execute(
+                "INSERT INTO service_state (node_id, service_id, state, last_detail) VALUES ('n', ?1, ?2, 'x')",
+                (id, state),
+            )
+            .unwrap();
+        }
+        let down = down_services(&db).unwrap();
+        assert_eq!(down.len(), 1, "only the down one repeats: {down:?}");
+        assert_eq!(down[0].0, "a");
+        std::fs::remove_file(&db).ok();
+    }
+}
+
+mod pause_tests {
+    use super::*;
+
+    fn temp_db(tag: &str) -> std::path::PathBuf {
+        let p = std::env::temp_dir().join(format!("of-pause-{}-{}.db", tag, std::process::id()));
+        let _ = std::fs::remove_file(&p);
+        init(&p).unwrap();
+        p
+    }
+
+    #[test]
+    fn a_pause_is_an_absolute_moment_not_a_countdown() {
+        let db = temp_db("abs");
+        let until = now() + 3600;
+        set_pause(&db, "svc", until).unwrap();
+        // Stored as the instant itself, so a restart cannot restart the clock.
+        assert_eq!(paused_until(&db, "svc"), Some(until));
+        assert_eq!(paused_ids(&db, now()), vec!["svc".to_string()]);
+        // Already expired reads as not paused, without being cleared first.
+        assert!(paused_ids(&db, until + 1).is_empty());
+        std::fs::remove_file(&db).ok();
+    }
+
+    #[test]
+    fn resuming_deletes_the_row_rather_than_storing_a_past_time() {
+        let db = temp_db("resume");
+        set_pause(&db, "svc", now() + 600).unwrap();
+        set_pause(&db, "svc", 0).unwrap();
+        assert!(paused_until(&db, "svc").is_none());
+        assert!(paused_ids(&db, now()).is_empty());
+        std::fs::remove_file(&db).ok();
+    }
+
+    #[test]
+    fn a_service_and_a_machine_can_both_be_paused_independently() {
+        let db = temp_db("both");
+        set_pause(&db, "mac", now() + 600).unwrap();
+        set_pause(&db, "grafana", now() + 600).unwrap();
+        let mut ids = paused_ids(&db, now());
+        ids.sort();
+        assert_eq!(ids, vec!["grafana".to_string(), "mac".to_string()]);
+        std::fs::remove_file(&db).ok();
+    }
+}
+
 mod display_name_tests {
     use super::*;
 

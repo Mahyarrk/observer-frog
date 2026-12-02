@@ -703,6 +703,7 @@ pub const DASHBOARD_ROUTES: &[&str] = &[
     "/api/services",
     "/api/services/add",
     "/api/services/add-custom",
+    "/api/pause",
     "/api/services/remove",
     "/api/services/rename",
     "/api/telegram",
@@ -1121,6 +1122,36 @@ fn route(
                 }
             }
             (200, json_ct, json_bytes(&body), true)
+        }
+        ("POST", _) if normalized == "/api/pause" => {
+            if req.body.len() > MAX_BODY {
+                return (413, json_ct, json_bytes(&json!({"ok": false, "error": "body too large"})), false);
+            }
+            let body: Value = serde_json::from_slice(&req.body).unwrap_or(json!({}));
+            // `id` is a service id, or the node id for a whole machine. Empty means this machine,
+            // which is the common case: a reboot.
+            let id = body
+                .get("id")
+                .and_then(|v| v.as_str())
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| app.cfg.node_id.clone());
+            let minutes = body.get("minutes").and_then(|v| v.as_i64()).unwrap_or(0);
+            if minutes <= 0 {
+                // Zero or absent means resume now.
+                match db::set_pause(&app.cfg.db_path, &id, 0) {
+                    Ok(()) => (200, json_ct, json_bytes(&json!({"ok": true, "id": id, "paused": false})), false),
+                    Err(e) => (500, json_ct, json_bytes(&json!({"ok": false, "error": e})), false),
+                }
+            } else {
+                let until = db::now() + minutes * 60;
+                match db::set_pause(&app.cfg.db_path, &id, until) {
+                    Ok(()) => (200, json_ct, json_bytes(&json!({
+                        "ok": true, "id": id, "paused": true, "until_ts": until, "minutes": minutes,
+                    })), false),
+                    Err(e) => (500, json_ct, json_bytes(&json!({"ok": false, "error": e})), false),
+                }
+            }
         }
         ("POST", _) if normalized == "/api/services/add-custom" => {
             if req.body.len() > MAX_BODY {
@@ -2825,7 +2856,7 @@ mod tests {
         // match arms themselves. This stays as a cheap smoke check on the literal.
         assert_eq!(
             DASHBOARD_ROUTES.len(),
-            39,
+            40,
             "a route was added; classify it deliberately"
         );
 
