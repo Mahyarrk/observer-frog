@@ -1241,14 +1241,14 @@ mod tests {
     /// A silence alert must name the device and the time, like every other alert does.
     ///
     /// Broken until 0.7.7: the silence path was the only one that skipped the emoji header and the
-    /// timestamp, so it read "mac-box stopped reporting" while a service alert read "🔴 Vaultwarden is
-    /// down / 🖥️ linux-box / 🕐 23:53".
+    /// timestamp, so it read "node stopped reporting" while a service alert read "🔴 Service is down
+    /// / 🖥️ Device / 🕐 23:53".
     #[test]
     fn a_silence_alert_names_the_device_and_the_time() {
         let ts = 1796226000;
         let changes = vec![
-            node_change("mac-box", "a", "up", "unavailable", ts),
-            node_change("mac-box", "b", "up", "unavailable", ts),
+            node_change("node-a", "a", "up", "unavailable", ts),
+            node_change("node-a", "b", "up", "unavailable", ts),
         ];
         let ev = events_from_changes(&changes, "http://head/", None);
         let down = ev.iter().find(|e| e.title.contains("stopped reporting")).expect("a silence alert");
@@ -1260,8 +1260,8 @@ mod tests {
 
         // And the recovery reads the same way.
         let back = vec![
-            node_change("mac-box", "a", "unavailable", "up", ts),
-            node_change("mac-box", "b", "unavailable", "up", ts),
+            node_change("node-a", "a", "unavailable", "up", ts),
+            node_change("node-a", "b", "unavailable", "up", ts),
         ];
         let ev2 = events_from_changes(&back, "http://head/", None);
         let up = ev2.iter().find(|e| e.title.contains("reporting again")).expect("a recovery alert");
@@ -1282,12 +1282,12 @@ mod tests {
         let db = dir.join("status.db");
         let _ = std::fs::remove_file(&db);
         crate::db::init(&db).unwrap();
-        crate::db::set_display_name(&db, "mac-box", "Workshop").unwrap();
+        crate::db::set_display_name(&db, "node-a", "Workshop").unwrap();
 
-        assert_eq!(device_of(Some(&db), "mac-box"), "Workshop");
+        assert_eq!(device_of(Some(&db), "node-a"), "Workshop");
 
         let ts = 1796226000;
-        let changes = vec![node_change("mac-box", "a", "up", "unavailable", ts)];
+        let changes = vec![node_change("node-a", "a", "up", "unavailable", ts)];
         let ev = events_from_changes(&changes, "http://head/", Some(&db));
         let down = ev.iter().find(|e| e.title.contains("stopped reporting")).expect("a silence alert");
         assert!(
@@ -1296,7 +1296,7 @@ mod tests {
             down.title
         );
         assert!(
-            !down.title.contains("mac-box"),
+            !down.title.contains("node-a"),
             "the node id is a database key, never a label: {}",
             down.title
         );
