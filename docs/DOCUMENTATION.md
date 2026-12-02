@@ -887,8 +887,9 @@ Shipped so far:
 | 0.6.5 | SimpleX deleted entirely; a new service appears without a reload |
 | 0.6.6 | Install writes a default config on a clean machine; bind is a three-way choice |
 | 0.7.0 | Delivery off the poll thread; alerts name devices; web push on both phone platforms; Backup |
+| 0.7.1 | A device name set in Settings now persists, including for the head's own machine |
 
-**0.7.0 is the current release.** 212 tests, one source tree, macOS and two Linux distributions, two
+**0.7.1 is the current release.** 212 tests, one source tree, macOS and two Linux distributions, two
 published binaries.
 
 Next is 0.7.5: more services to watch, marked experimental because they are untested on the
