@@ -640,6 +640,91 @@ pub fn ignored_ids(path: &Path, node_id: &str) -> rusqlite::Result<Vec<String>> 
     rows.collect()
 }
 
+/// A display name the operator typed, for any device including this one.
+///
+/// The head keeps no row in `nodes` for itself — `nodes_list` synthesises it — so an `UPDATE nodes`
+/// for the local machine matches zero rows and reports success while writing nothing. That is exactly
+/// how the rename button came to accept an edit and forget it. Overrides therefore live in `settings`
+/// under a per-node key, which works for the local machine and for remote ones alike.
+fn display_key(node_id: &str) -> String {
+    format!("display_name:{node_id}")
+}
+
+pub fn set_display_name(db_path: &Path, node_id: &str, name: &str) -> Result<(), String> {
+    let conn = connect(db_path).map_err(|e| e.to_string())?;
+    let key = display_key(node_id);
+    if name.is_empty() {
+        conn.execute("DELETE FROM settings WHERE key = ?1", (&key,))
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    } else {
+        conn.execute(
+            "INSERT INTO settings (key, value) VALUES (?1, ?2) \
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            (&key, name),
+        )
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+    }
+}
+
+pub fn display_name(db_path: &Path, node_id: &str) -> String {
+    let Ok(conn) = connect(db_path) else { return String::new() };
+    conn.query_row(
+        "SELECT value FROM settings WHERE key = ?1",
+        (display_key(node_id),),
+        |r| r.get::<_, String>(0),
+    )
+    .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod display_name_tests {
+    use super::*;
+
+    fn temp_db(name: &str) -> std::path::PathBuf {
+        let p = std::env::temp_dir().join(format!("of-dn-{}-{}.db", name, std::process::id()));
+        let _ = std::fs::remove_file(&p);
+        init(&p).unwrap();
+        p
+    }
+
+    /// The bug this guards: the head has no row in `nodes` for itself, so `UPDATE nodes` matched
+    /// nothing and the endpoint still answered ok. A name set here has to survive a read.
+    #[test]
+    fn a_local_machine_can_be_renamed_without_a_nodes_row() {
+        let db = temp_db("local");
+        let conn = connect(&db).unwrap();
+        let rows: i64 = conn
+            .query_row("SELECT COUNT(*) FROM nodes WHERE node_id = 'self'", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(rows, 0, "precondition: the local machine has no row");
+
+        set_display_name(&db, "self", "Workshop").unwrap();
+        assert_eq!(display_name(&db, "self"), "Workshop");
+        std::fs::remove_file(&db).ok();
+    }
+
+    #[test]
+    fn an_empty_name_clears_the_override() {
+        let db = temp_db("clear");
+        set_display_name(&db, "self", "Workshop").unwrap();
+        set_display_name(&db, "self", "").unwrap();
+        assert_eq!(display_name(&db, "self"), "", "clearing restores the reported name");
+        std::fs::remove_file(&db).ok();
+    }
+
+    #[test]
+    fn two_machines_keep_their_own_names() {
+        let db = temp_db("two");
+        set_display_name(&db, "a", "Left").unwrap();
+        set_display_name(&db, "b", "Right").unwrap();
+        assert_eq!((display_name(&db, "a"), display_name(&db, "b")),
+                   ("Left".to_string(), "Right".to_string()));
+        std::fs::remove_file(&db).ok();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -330,15 +330,21 @@ fn node_meta(path: &std::path::Path, node_id: &str) -> (String, i64, i64) {
     let Ok(conn) = db::connect(path) else { return (String::new(), 0, 30) };
     // The device names itself. A display override wins when the operator set one, but the
     // reported name is what applies by default and is never lost.
-    conn.query_row(
-        "SELECT CASE WHEN display_name <> '' THEN display_name \
-                     WHEN reported_name <> '' THEN reported_name \
-                     ELSE name END, \
-                last_seen_ts, interval_s FROM nodes WHERE node_id = ?",
-        (node_id,),
-        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-    )
-    .unwrap_or((String::new(), 0, 30))
+    let (column_name, last_seen, interval) = conn
+        .query_row(
+            "SELECT CASE WHEN display_name <> '' THEN display_name \
+                         WHEN reported_name <> '' THEN reported_name \
+                         ELSE name END, \
+                    last_seen_ts, interval_s FROM nodes WHERE node_id = ?",
+            (node_id,),
+            |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?)),
+        )
+        .unwrap_or((String::new(), 0, 30));
+    // A name the operator set in Settings wins over anything in the row, and works for this machine
+    // too, which has no row at all.
+    let override_now = db::display_name(path, node_id);
+    let effective = if !override_now.is_empty() { override_now } else { column_name };
+    (effective, last_seen, interval)
 }
 
 /// Every node the head knows about, for the selector.
@@ -373,9 +379,16 @@ pub fn nodes_list(app: &App) -> Value {
     let now = now();
     let mut out: Vec<Value> = Vec::new();
     // The head itself is always present, even before any tail enrols.
+    // The operator may have renamed this machine. The override is looked up, not stored in `nodes`,
+    // because the head has no row there: it is synthesised here.
+    let local_reported = crate::config::hostname();
+    let local_display = db::display_name(&app.cfg.db_path, &app.cfg.node_id);
+    let local_name = if local_display.is_empty() { local_reported.clone() } else { local_display.clone() };
     out.push(json!({
         "id": app.cfg.node_id,
-        "name": crate::config::hostname(),
+        "name": local_name,
+        "reported_name": local_reported,
+        "display_name": local_display,
         "interval_s": app.cfg.poll_interval,
         "last_seen_ts": now,
         "local": true,
@@ -402,6 +415,10 @@ pub fn nodes_list(app: &App) -> Value {
             }) {
                 for row in rows.flatten() {
                     let (id, name, interval, last_seen, reported, display) = row;
+                    // The settings key is the live override; the column is what older builds wrote.
+                    // Reading both means an upgrade keeps names the operator had already set.
+                    let override_now = db::display_name(&app.cfg.db_path, &id);
+                    let display = if !override_now.is_empty() { override_now } else { display };
                     let effective = if !display.is_empty() {
                         display.clone()
                     } else if !reported.is_empty() {
@@ -1323,14 +1340,11 @@ fn route(
             }
             // An empty display name clears the override, restoring the name the device reports.
             let display = body.get("display_name").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
-            let res = (|| -> rusqlite::Result<()> {
-                let conn = db::connect(&app.cfg.db_path)?;
-                conn.execute(
-                    "UPDATE nodes SET display_name = ? WHERE node_id = ?",
-                    (&display, &node),
-                )?;
-                Ok(())
-            })();
+            // Written to `settings`, not to `nodes`. The head keeps no row in `nodes` for itself,
+            // so `UPDATE nodes ... WHERE node_id = <this machine>` matched zero rows, returned
+            // Ok(0), and the endpoint answered "ok: true" while storing nothing. The button looked
+            // like it worked and the edit vanished on the next load.
+            let res = db::set_display_name(&app.cfg.db_path, &node, &display);
             match res {
                 Ok(()) => {
                     let (effective, _, _) = node_meta(&app.cfg.db_path, &node);
@@ -1338,7 +1352,7 @@ fn route(
                         "ok": true, "node": node, "name": effective, "display_name": display,
                     })), false)
                 }
-                Err(e) => (500, json_ct, json_bytes(&json!({"ok": false, "error": e.to_string()})), false),
+                Err(e) => (500, json_ct, json_bytes(&json!({"ok": false, "error": e})), false),
             }
         }
         ("POST", _) if normalized == "/api/report" => {
@@ -2410,6 +2424,93 @@ mod tests {
 
     fn loopback() -> ConnMeta {
         ConnMeta::new(ListenerRole::Dashboard, Some("127.0.0.1:50000".parse().unwrap()))
+    }
+
+    /// End to end through the real route: the local machine must be renameable and the name must
+    /// survive a re-read from `/api/nodes`.
+    ///
+    /// The bug: the head synthesises its own row instead of storing one, so the old
+    /// `UPDATE nodes ... WHERE node_id = <self>` wrote nothing and still answered ok.
+    #[test]
+    fn renaming_this_machine_persists_and_shows_in_the_node_list() {
+        let dir = std::env::temp_dir().join(format!("of-ren-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = dir.join("status.db");
+        let _ = std::fs::remove_file(&db);
+        crate::db::init(&db).unwrap();
+
+        let cfg_path = dir.join("config.toml");
+        // `db_path` is a TOP-LEVEL key. Written after `[serve]` it becomes `serve.db_path`, which
+        // nothing reads, and the config silently falls back to the real install's database. That is
+        // how a test harness once rewrote the operator's password three times.
+        std::fs::write(
+            &cfg_path,
+            format!(
+                "db_path = \"{}\"\n\n[node]\nid = \"workshop-head\"\n\n\
+                 [serve]\nenabled = true\nbind = \"127.0.0.1\"\nport = 8795\nreport_port = 8794\n",
+                db.display()
+            ),
+        )
+        .unwrap();
+        let cfg_check = crate::config::load(Some(&cfg_path)).unwrap();
+        assert_eq!(cfg_check.db_path, db, "the test must never point at the live database");
+        // A real password and a real session, so the request exercises the auth gate the way the
+        // browser does rather than skipping it. A route test that bypasses the gate proves nothing
+        // about the route.
+        crate::auth::set_password(&db, "test-password-123").unwrap();
+        let token = crate::auth::mint(&db).expect("a session token");
+        assert!(
+            crate::auth::verify(&db, &token).is_some(),
+            "the minted token must verify against the same database"
+        );
+
+        let cfg = crate::config::load(Some(&cfg_path)).unwrap();
+        let app = Arc::new(App::new(cfg, 30));
+        let mut cookie = None;
+        let mut headers = std::collections::HashMap::new();
+        headers.insert("cookie".to_string(), format!("of_session={token}"));
+
+        let before = nodes_list(&app);
+        let local_before = before["nodes"][0]["name"].as_str().unwrap().to_string();
+
+        let body = json!({"node": "workshop-head", "display_name": "The Workshop"}).to_string();
+        let req = Request {
+            method: "POST".into(),
+            path: "/api/node/name".into(),
+            query: Default::default(),
+            headers: headers.clone(),
+            body: body.into_bytes(),
+            declared_len: 0,
+        };
+        let (code, _, payload, _) = route(&req, &app, loopback(), &mut cookie);
+        assert_eq!(code, 200, "rename must be accepted: {}", String::from_utf8_lossy(&payload));
+
+        let after = nodes_list(&app);
+        assert_eq!(
+            after["nodes"][0]["name"], "The Workshop",
+            "the operator's name must replace the reported one"
+        );
+        assert_eq!(
+            after["nodes"][0]["reported_name"], local_before.as_str(),
+            "the name the device reports is kept, not overwritten"
+        );
+
+        // Clearing it restores the reported name rather than leaving a blank card.
+        let body = json!({"node": "workshop-head", "display_name": ""}).to_string();
+        let req = Request {
+            method: "POST".into(),
+            path: "/api/node/name".into(),
+            query: Default::default(),
+            headers: headers.clone(),
+            body: body.into_bytes(),
+            declared_len: 0,
+        };
+        let (code, _, _, _) = route(&req, &app, loopback(), &mut cookie);
+        assert_eq!(code, 200);
+        let restored = nodes_list(&app);
+        assert_eq!(restored["nodes"][0]["name"], local_before.as_str());
+
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
