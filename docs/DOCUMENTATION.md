@@ -1,13 +1,51 @@
-# observer-frog: the documentation
+# observer-frog
 
-Everything about the program: installing it, updating it, how it works, and why it works that way.
-The README covers what it is in a page. This file is what you read when you need the rest.
+A small status dashboard that runs as one static binary and tells you when something you own stops
+working. This is the manual: installing it, running it, how it decides what is up, and why it is built
+the way it is.
 
+If you only want it running, the [README](../README.md) is one page. Everything below is the part you
+reach for later.
+
+## Contents
+
+**Getting it running**
+- [Install](#install)
+- [Update](#update)
+- [Uninstall](#uninstall)
+- [Backup and restore](#backup-and-restore)
+
+**Using it**
+- [How a node works](#how-a-node-works)
+- [Adding a service](#adding-a-service)
+- [Services the catalog does not have](#services-the-catalog-does-not-have)
+- [Status codes](#status-codes)
+- [Pausing alerts](#pausing-alerts)
+- [Certificate expiry](#certificate-expiry)
+- [How long the record lasts](#how-long-the-record-lasts)
+
+**Alerts**
+- [Notifications](#notifications)
+- [When a machine goes quiet](#when-a-machine-goes-quiet)
+- [Push on a phone](#push-on-a-phone)
+
+**Reference**
+- [Endpoints](#endpoints)
+- [Design decisions](#design-decisions)
+- [Code map](#code-map)
+- [Testing](#testing)
+
+**About the project**
+- [Roadmap and history](#roadmap-and-history)
+- [How this was built](#how-this-was-built)
+- [Honest limits](#honest-limits)
 ---
-
 ## Install
 
-### From a release binary
+The whole thing is one file with no runtime. The Linux build is statically linked, so it needs no
+glibc, no libraries and no interpreter.
+
+#### From a release binary
 
 Download the file for your platform from the [releases page](https://github.com/Mahyarrk/observer-frog/releases):
 
@@ -45,7 +83,7 @@ loginctl enable-linger $USER
 
 It installs as your own user, so it never asks for root and never writes into a system directory.
 
-### From source
+#### From source
 
 ```bash
 git clone https://github.com/Mahyarrk/observer-frog.git
@@ -57,7 +95,7 @@ cargo build --release
 Rust stable, no nightly features. First build takes a few minutes because `rusqlite` compiles SQLite
 from source; after that it is fast.
 
-### Reaching it from a phone
+#### Reaching it from a phone
 
 A phone installing the web app needs an address it can dial, so change the bind from loopback to every
 interface in Settings → This Node → Network. There are three choices and they are the whole of the
@@ -68,14 +106,14 @@ For push notifications you also need HTTPS with a certificate the phone trusts. 
 [Push on a phone](#push-on-a-phone).
 
 ---
-
+---
 ## Update
 
 `install` after a rebuild **is** the whole update. It copies the new binary to the stable path,
 points the service at that copy and restarts it.
 
 ```bash
-# from a release
+   # from a release
 mv observer-frog-<platform> ~/.local/bin/observer-frog.new
 chmod +x ~/.local/bin/observer-frog.new
 mv -f ~/.local/bin/observer-frog.new ~/.local/bin/observer-frog
@@ -83,7 +121,7 @@ observer-frog install
 ```
 
 ```bash
-# from source
+   # from source
 cd observer-frog && git pull
 cd rust && cargo build --release
 ../target/release/observer-frog install
@@ -93,7 +131,7 @@ Never `cp` over a binary that is currently running. On Linux the write fails wit
 the process keeps serving the old file and the copy lands nowhere you can see. Write a `.new` file and
 rename it, which is what `install` does for you.
 
-### Proving the update landed
+#### Proving the update landed
 
 `systemctl` saying `active` proves nothing about *which* build is running. Two checks settle it:
 
@@ -108,14 +146,14 @@ running process is holding a replaced file, and a restart will fix it.
 
 On Linux, `ls -l /proc/$(pgrep -f observer-frog)/exe` with a `(deleted)` suffix means the same thing.
 
-### What an update never does
+#### What an update never does
 
 It never changes a setting. A new option ships with a default that reproduces the previous behaviour,
 and an existing value is read as written. An upgrade that re-enabled a route you switched off, reset
 your interval or rewrote a chosen value has taken a decision that was not its to make.
 
 ---
-
+---
 ## Uninstall
 
 ```bash
@@ -138,8 +176,38 @@ A copy of the binary you placed somewhere yourself, such as `~/.local/bin/observ
 deleted; the output names the path so you can remove it.
 
 ---
+---
+## Backup and restore
 
+Settings → Backup. Two buttons and no schedule, deliberately: the file contains the password hash, the
+session secret, alert tokens, the TLS private key and the push key. **It is a password.** Anyone
+holding it can take this machine's place, so it is never written automatically and never sent anywhere.
 
+*Download a backup* produces one `.tar` holding:
+
+| member | why |
+|---|---|
+| `config.toml` | role, bind, services, alert routes |
+| `status.db` | password, session secret, Telegram token, node names, ignored services, push subscriptions |
+| `tls-cert.pem`, `tls-key.pem` | so every phone does not have to trust a new certificate |
+| `vapid.pem` | losing it invalidates every push subscription |
+| `token` | a tail's bearer token, if this machine has one |
+
+Uptime history is not included. A restore brings back identity and configuration; nine megabytes of
+somebody else's curve is not configuration, and including it is how backups stop being taken.
+
+*Restore* refuses in this order, before writing anything: an archive with no `status.db`, a schema
+newer than this binary understands, and a member with a path in its name or one that is not a regular
+file. Then it copies the current database to `status.db.pre-import`, writes every member through a temp
+name and a rename, and asks for a restart. The config, database and keys are read at boot, so a restore
+that claimed to take effect immediately would be lying. Key files are written `0600` whatever the
+archive claims.
+
+The database member is a `VACUUM INTO` snapshot rather than a plain copy, because a copy can catch a
+half-applied transaction.
+
+---
+---
 ## How a node works
 
 Every copy runs the same code. Two settings decide what leaves the machine:
@@ -160,7 +228,7 @@ cannot find.
 Any number of tails can report to one head, and each keeps its own dashboard on its own machine. Three
 copies on three hosts are three separate sockets, so the ports never collide.
 
-### Two ports
+#### Two ports
 
 ```toml
 [serve]
@@ -172,7 +240,7 @@ bind = "127.0.0.1"
 Both listeners run at once over the same state. The report port answers `/api/report` and nothing
 else, and returns 404 for anything else rather than 403, because a 403 confirms a route exists.
 
-### Pairing
+#### Pairing
 
 A tail is not handed a password. Discovery finds heads on the LAN; pairing turns one into a
 relationship.
@@ -191,7 +259,7 @@ ask again.
 Pairing routes are unauthenticated on purpose, because a proposed token is not trust yet. Anyone on
 the LAN can create a pending request; only a click makes it real.
 
-### What survives
+#### What survives
 
 The head stamps arrival time, so a tail with a wrong clock cannot corrupt the record. Reports are
 idempotent, so a retry over a flaky link changes nothing. A tail that stops reporting has its services
@@ -201,7 +269,7 @@ A node that stops acting as head forgets every other machine: roster, history, e
 real unpairing, not a pause.
 
 ---
-
+---
 ## Adding a service
 
 There is a catalog of 23 common self-hosted things, each with a default port and a signature that
@@ -241,7 +309,7 @@ contains = "/dashboard"
 Config lives at `~/Library/Application Support/observer-frog/config.toml` on macOS,
 `~/.config/observer-frog/config.toml` on Linux, and `%APPDATA%\observer-frog\config.toml` on Windows.
 
-### Five kinds of probe
+#### Five kinds of probe
 
 Every catalog entry compiles to one of these, and you can write any of them by hand.
 
@@ -268,7 +336,7 @@ Four states, and the difference matters: `up` answered and proved itself, `degra
 as expected, `down` did not answer, `unavailable` means this machine cannot ask the question at all.
 Unavailable is never rendered as down and never counted as downtime.
 
-### Ports that fight
+#### Ports that fight
 
 Some software does not use the port the catalog expects, and the honest fix is a port override rather
 than editing the catalog. Two that bit on a real machine:
@@ -277,7 +345,7 @@ than editing the catalog. Two that bit on a real machine:
   box already running Xray on those ports, install v2rayA and never connect a node there.
 - Anything defaulting to `443` will collide with a web server. Give it its own port in its own config.
 
-### TOML ordering
+#### TOML ordering
 
 A key written after a `[table]` header belongs to that table. This puts `report_to` and `discover`
 inside `[node]` where nothing reads them:
@@ -294,7 +362,105 @@ Put bare keys first. When a tail reports nothing, `observer-frog config` prints 
 the role it adds up to, which is the first thing to read.
 
 ---
+---
+## Services the catalog does not have
 
+Two entries at the top of the add list, in their own accent, cover what a catalog cannot: something on
+a port nobody wrote an entry for, and a job that has no port at all. Neither is discoverable. A custom
+check has no default port, and a push monitor has no target to dial.
+
+#### A custom HTTP service
+
+Name it anything, give it a port and a path, and you are watching it. The name may repeat a catalog
+name; the port on the card is what tells two of them apart.
+
+The **Must contain** field is optional, and that is the difference from a catalog entry. A shipped
+entry has to prove it is what it claims, or any listener on its default port becomes "Sonarr". Here you
+typed the port after looking at your own machine, so the burden is yours. Leave the field blank and the
+card says **no signature**, so a check that only proves something answered does not pass as verified,
+and the status code becomes the test: `200-299`. Fill it in with a word from the page and the check is
+as strong as a catalog entry.
+
+```toml
+[[service]]
+id = "my-blog"
+name = "My Blog"
+group = "Custom"
+probe = "http"
+target = "http://<host>:8081/status"
+contains = "my blog"
+ports = "8081"
+```
+
+#### A push monitor
+
+For a cron job, a systemd timer, or a script on a machine where nothing can be installed. Nothing is
+dialled. Your job calls a URL when it finishes, and a missing call is the failure:
+
+```bash
+curl -fsS -X POST -H "Authorization: Bearer <secret>" \
+  http://<this-machine>:8771/api/beat/my-nightly-backup
+```
+
+The secret is shown **once**, when you add the monitor; only its digest is stored. It goes on the report
+port because a script has no session and must not need one.
+
+Choose how often a beat is expected. A beat older than that interval plus a grace period reads `down`,
+and the card names how long it has been since the last one. This is a stronger check than watching for
+a process, because "the job ran and said so" beats "something with that name exists".
+---
+## Status codes
+
+```toml
+expect_status = 200            # this code only
+expect_status = [200, 301]     # these
+expect_status = ["200-299"]    # a range
+```
+
+An `expect_status` that is set **decides**, including against the codes that normally count as
+answering. Asking for 200 and receiving 401 now reads degraded, where it used to read up: the mismatch
+a signature exists to catch was being reported as healthy.
+
+Catalog entries leave it unset on purpose. They prove identity by signature, so the code adds nothing,
+and two of them answer 401 unauthenticated.
+---
+## Pausing alerts
+
+The header carries a **Pause** menu: 15 minutes up to 24 hours, and Resume.
+
+A pause silences messages. It does not stop the probes, because the samples are what prove the machine
+came back. A service that fails during a pause still shows `down` on the card, and if the window closes
+while it is still down you get one message saying so, which is what stops a planned reboot from hiding
+a real outage.
+
+The deadline is stored as an absolute moment, so a restart does not restart the clock, and the card
+carries how long is left rather than disappearing.
+---
+## Certificate expiry
+
+An https service's card shows when its certificate runs out: `HTTP 200 · cert expires in 12 days`.
+
+Under 21 days the card turns amber, which is when a renewal is a task rather than an emergency. Under
+seven the wording counts down. A certificate that cannot be read produces `cert unreadable` and leaves
+the service state alone, because a failed handshake must not make a working service look broken.
+
+The check costs one TLS connection per https service per day. A certificate's expiry does not move
+between polls, so re-reading it every thirty seconds would spend a connection on an unchanging fact.
+Uploading a new pair clears the cache immediately, since you just changed the thing being described.
+---
+## How long the record lasts
+
+Per-check rows are kept for 24 hours and hourly counters for 30 days. The head prunes expired rows once
+an hour, on whichever node owns the database; a tail does not prune because it holds nobody else's
+history.
+
+That ceiling matters more than it sounds. A three-machine install writes roughly 120,000 check rows a
+day, and without the prune the file grows without limit on hardware that may be an SD card. A node
+removed from the roster keeps its 24 hours of raw rows until they expire; there is nothing to clean up
+by hand.
+
+---
+---
 ## Notifications
 
 Configure them in Settings → Notifications. That tab exists only on a head, because the head already
@@ -314,7 +480,7 @@ The button only appears on a route that is switched on.
 Unticking a route keeps everything you typed and stops sending. **Clear** deletes the block and asks
 twice.
 
-### The config it writes
+#### The config it writes
 
 ```toml
 [[sink]]
@@ -352,7 +518,7 @@ A webhook receives this JSON:
 `enabled` is written every time, including when it is false. A missing key would read back as enabled,
 which is how a route you switched off comes back to life on the next save.
 
-### The dead man's switch
+#### The dead man's switch
 
 A tail can tell when its head stops answering, and that is the one failure a head cannot report about
 itself. The heartbeat is the report it already sends, so nothing new is polled.
@@ -375,7 +541,7 @@ One thing it cannot do: it needs another machine to notice, and a notifier that 
 head. A single-machine install with ntfy on the same box will not tell you the process died, and the
 tab says so rather than leaving it to be discovered during an outage.
 
-### The proxy setting
+#### The proxy setting
 
 Settings → Proxy collects an HTTP endpoint and a SOCKS endpoint. Alerts reach their servers through the
 HTTP one. Off is the default on purpose: an alert routed through the tunnel it is watching goes quiet
@@ -383,92 +549,7 @@ during exactly the outage you wanted to hear about. A loopback target is never p
 switch says.
 
 ---
-
-## Services the catalog does not have
-
-Two entries at the top of the add list, in their own accent, cover what a catalog cannot: something on
-a port nobody wrote an entry for, and a job that has no port at all. Neither is discoverable. A custom
-check has no default port, and a push monitor has no target to dial.
-
-### A custom HTTP service
-
-Name it anything, give it a port and a path, and you are watching it. The name may repeat a catalog
-name; the port on the card is what tells two of them apart.
-
-The **Must contain** field is optional, and that is the difference from a catalog entry. A shipped
-entry has to prove it is what it claims, or any listener on its default port becomes "Sonarr". Here you
-typed the port after looking at your own machine, so the burden is yours. Leave the field blank and the
-card says **no signature**, so a check that only proves something answered does not pass as verified,
-and the status code becomes the test: `200-299`. Fill it in with a word from the page and the check is
-as strong as a catalog entry.
-
-```toml
-[[service]]
-id = "my-blog"
-name = "My Blog"
-group = "Custom"
-probe = "http"
-target = "http://<host>:8081/status"
-contains = "my blog"
-ports = "8081"
-```
-
-### A push monitor
-
-For a cron job, a systemd timer, or a script on a machine where nothing can be installed. Nothing is
-dialled. Your job calls a URL when it finishes, and a missing call is the failure:
-
-```bash
-curl -fsS -X POST -H "Authorization: Bearer <secret>" \
-  http://<this-machine>:8771/api/beat/my-nightly-backup
-```
-
-The secret is shown **once**, when you add the monitor; only its digest is stored. It goes on the report
-port because a script has no session and must not need one.
-
-Choose how often a beat is expected. A beat older than that interval plus a grace period reads `down`,
-and the card names how long it has been since the last one. This is a stronger check than watching for
-a process, because "the job ran and said so" beats "something with that name exists".
-
-## Pausing alerts
-
-The header carries a **Pause** menu: 15 minutes up to 24 hours, and Resume.
-
-A pause silences messages. It does not stop the probes, because the samples are what prove the machine
-came back. A service that fails during a pause still shows `down` on the card, and if the window closes
-while it is still down you get one message saying so, which is what stops a planned reboot from hiding
-a real outage.
-
-The deadline is stored as an absolute moment, so a restart does not restart the clock, and the card
-carries how long is left rather than disappearing.
-
-## Certificate expiry
-
-An https service's card shows when its certificate runs out: `HTTP 200 · cert expires in 12 days`.
-
-Under 21 days the card turns amber, which is when a renewal is a task rather than an emergency. Under
-seven the wording counts down. A certificate that cannot be read produces `cert unreadable` and leaves
-the service state alone, because a failed handshake must not make a working service look broken.
-
-The check costs one TLS connection per https service per day. A certificate's expiry does not move
-between polls, so re-reading it every thirty seconds would spend a connection on an unchanging fact.
-Uploading a new pair clears the cache immediately, since you just changed the thing being described.
-
-## Status codes
-
-```toml
-expect_status = 200            # this code only
-expect_status = [200, 301]     # these
-expect_status = ["200-299"]    # a range
-```
-
-An `expect_status` that is set **decides**, including against the codes that normally count as
-answering. Asking for 200 and receiving 401 now reads degraded, where it used to read up: the mismatch
-a signature exists to catch was being reported as healthy.
-
-Catalog entries leave it unset on purpose. They prove identity by signature, so the code adds nothing,
-and two of them answer 401 unauthenticated.
-
+---
 ## When a machine goes quiet
 
 A machine that stops reporting has its services marked `unavailable`, never `down`, and the card says
@@ -477,7 +558,7 @@ has not had eleven services crash.
 
 The alert names what is missing rather than pretending nothing happened: `workshop stopped reporting · 14
 services unknown`.
-
+---
 ## Push on a phone
 
 The dashboard is a web app: a manifest, a service worker and every icon a Home Screen asks for. It
@@ -494,7 +575,7 @@ certificate, with the permission prompt raised by a user gesture. The Push card 
 instead of a button until it detects it is running standalone. On Android a tab can subscribe, though
 an uninstalled site loses its subscription more readily.
 
-### Turning it on
+#### Turning it on
 
 Settings → Notifications → Push to this phone → Enable notifications. That asks the browser for
 permission from the click, subscribes through the service worker using the key the head generated on
@@ -506,7 +587,7 @@ message; nothing on this side can confirm the phone showed it, and the answer sa
 claiming delivery. The device list shows when each device was last reached, which is the only evidence
 a subscription is still alive.
 
-### The certificate
+#### The certificate
 
 Push needs HTTPS with a certificate the phone trusts. The product terminates TLS and never issues,
 renews or generates one; you import the pair in Settings → TLS with two file pickers.
@@ -576,7 +657,7 @@ openssl verify -CAfile ca.crt live.pem
 Once a certificate is stored, the dashboard port answers HTTPS only. Plain `http://` returns nothing at
 all, which reads exactly like a dead service. The report port is untouched and stays plain.
 
-### The contact claim
+#### The contact claim
 
 Every push carries a `sub` claim: a contact the push service can hold the sender to. It is the project
 URL by default and an `https://` address is enough; no mailbox is needed.
@@ -585,7 +666,7 @@ This matters because a fabricated mailbox is rejected. `mailto:anything@localhos
 `403 BadJwtToken` from Apple, and the sender sees only a 403, which looks exactly like a bad key or a
 wrong clock. If a push fails with 403 and the keys are fine, check this claim.
 
-### What push cannot do
+#### What push cannot do
 
 **A push is sent by the head.** If the head dies, nothing sends. That is what the dead man's switch and
 ntfy or Telegram are for, and why push sits beside them rather than replacing them.
@@ -596,51 +677,7 @@ unless a tunnel is up. Predictable beats clever, and a link that sometimes works
 always points at the same place.
 
 ---
-
-## Backup and restore
-
-Settings → Backup. Two buttons and no schedule, deliberately: the file contains the password hash, the
-session secret, alert tokens, the TLS private key and the push key. **It is a password.** Anyone
-holding it can take this machine's place, so it is never written automatically and never sent anywhere.
-
-*Download a backup* produces one `.tar` holding:
-
-| member | why |
-|---|---|
-| `config.toml` | role, bind, services, alert routes |
-| `status.db` | password, session secret, Telegram token, node names, ignored services, push subscriptions |
-| `tls-cert.pem`, `tls-key.pem` | so every phone does not have to trust a new certificate |
-| `vapid.pem` | losing it invalidates every push subscription |
-| `token` | a tail's bearer token, if this machine has one |
-
-Uptime history is not included. A restore brings back identity and configuration; nine megabytes of
-somebody else's curve is not configuration, and including it is how backups stop being taken.
-
-*Restore* refuses in this order, before writing anything: an archive with no `status.db`, a schema
-newer than this binary understands, and a member with a path in its name or one that is not a regular
-file. Then it copies the current database to `status.db.pre-import`, writes every member through a temp
-name and a rename, and asks for a restart. The config, database and keys are read at boot, so a restore
-that claimed to take effect immediately would be lying. Key files are written `0600` whatever the
-archive claims.
-
-The database member is a `VACUUM INTO` snapshot rather than a plain copy, because a copy can catch a
-half-applied transaction.
-
 ---
-
-## How long the record lasts
-
-Per-check rows are kept for 24 hours and hourly counters for 30 days. The head prunes expired rows once
-an hour, on whichever node owns the database; a tail does not prune because it holds nobody else's
-history.
-
-That ceiling matters more than it sounds. A three-machine install writes roughly 120,000 check rows a
-day, and without the prune the file grows without limit on hardware that may be an SD card. A node
-removed from the roster keeps its 24 hours of raw rows until they expire; there is nothing to clean up
-by hand.
-
----
-
 ## Endpoints
 
 | path | purpose |
@@ -680,7 +717,7 @@ password gets 403 everywhere except changing it. The default password is not a w
 dashboard.
 
 ---
-
+---
 ## Design decisions
 
 These are the rules the code is shaped around. If the code and this list disagree, one of them is a bug.
@@ -719,7 +756,7 @@ These are the rules the code is shaped around. If the code and this list disagre
 19. **Bounded intervals.** `poll_interval` is 15 to 60 seconds, refused rather than clamped, because a
     clamp hides a disagreement between the file and the behaviour.
 
-### Invariants
+#### Invariants
 
 Each has a test named after it.
 
@@ -755,7 +792,7 @@ network, which is exactly what the operator password protects, so it must not su
 stays cached so the app launches instantly; the data is fetched. A cold launch shows a neutral view
 until the LAN answers.
 
-### Discovery and pairing
+#### Discovery and pairing
 
 LAN discovery is UDP 8790: a broadcast query, one answer per node carrying its dashboard URL and, only
 when it acts as head, its report port. A node always advertises its dashboard port so every machine is
@@ -770,7 +807,7 @@ the LAN, the tunnel address over WireGuard, with no configuration and no guessin
 An instance never lists itself as a head to pair with, and results are keyed on the responder's address
 rather than its URL, because every node advertises the same wildcard string.
 
-### Web push, three decisions that are not obvious
+#### Web push, three decisions that are not obvious
 
 **The encryption crate is a protocol shell with no cryptography of its own.** With default features off,
 its auto-init is an empty function and the first encrypt panics with "cryptographer not initialized". A
@@ -790,7 +827,7 @@ will never work. 401, 403, 429, 500 and transport failures keep the row, because
 because a server had a bad minute is how a phone stops being notified without anyone noticing.
 
 ---
-
+---
 ## Code map
 
 One binary. No modes. A node is whatever its two settings say it is at this instant.
@@ -849,7 +886,7 @@ in the binary at build time.
 | `metrics.rs` | The device card: cpu, memory, disk, thermal, uptime |
 | `watchdog.rs` | The dead man's switch: three states, three signals |
 
-### The path a sample takes
+#### The path a sample takes
 
 **A wave begins** on the poller thread. It refreshes the config if the file's mtime moved, runs one
 probe wave, applies the results to the database, swaps the snapshot, submits changes to the notifier,
@@ -886,7 +923,7 @@ monotonic instants rather than wall clock, so a laptop that suspends for two hou
 false alarm. The classification is a type, not string matching, because the difference between a 401
 and a timeout cannot be expressed safely by reading prose.
 
-### Things that will bite you
+#### Things that will bite you
 
 Every entry here cost real time once.
 
@@ -924,7 +961,7 @@ poller's process branch once answered from its own snapshot instead of calling t
 WireGuard read down for five and a half hours while the same config, same binary and same data
 answered up through the other path.
 
-### Where to change what
+#### Where to change what
 
 | You want to | Change |
 |---|---|
@@ -936,7 +973,7 @@ answered up through the other path.
 | change a setting from the GUI | a key in `settings::apply`, then wire it in `index.html` |
 | change how a service is rendered | `catalog::to_toml`, never a hand-formatted block anywhere else |
 
-### Known gaps
+#### Known gaps
 
 The route test compares the route list against a hardcoded count and against the report-port list, but
 never scans the router's match arms, so a route added to the router without being classified still
@@ -947,18 +984,18 @@ embed the request URL and Telegram's bot token lives in that URL's path. The tok
 logging. Any future channel that puts a secret in a URL must do the same.
 
 ---
-
+---
 ## Testing
 
 ```bash
-cd rust && cargo test        # 238 tests
+cd rust && cargo test        # 241 tests
 ```
 
 Every rule in the invariants table has a test named after it. One test does not check behaviour at all:
 it runs a probe wave and fails if peak memory crosses 50 MB, because a small footprint is the reason
 this port exists and nothing else would notice a regression in it.
 
-### Testing against a live install
+#### Testing against a live install
 
 Never let a test touch the operator's real database. A temporary `--config` path isolates settings, not
 state, because `db_path` is a separate setting that defaults to the production database. A test that
@@ -966,7 +1003,7 @@ ran `passwd --reset` against a live config rewrote the operator's real password 
 run reported success.
 
 ```toml
-# own database, own state
+   # own database, own state
 [node]
 id = "test"
 [serve]
@@ -981,8 +1018,8 @@ Also: never run `passwd` against a live config, never call an auth endpoint with
 before deleting its directory.
 
 ---
-
-## Roadmap
+---
+## Roadmap and history
 
 Shipped so far:
 
@@ -1006,13 +1043,11 @@ Shipped so far:
 | 0.7.6 | Burst alerts name the device and the time; the chart refetches when the node changes |
 | 0.7.7 | Catalog ports match each project's own default; uninstall removes what it installed |
 
-**0.7.7 is the current release.** 238 tests, one source tree, macOS and two Linux distributions, two
+**0.7.7 is the current release.** 241 tests, one source tree, macOS and two Linux distributions, two
 published binaries.
 
-Next is 0.7.5: services the catalog cannot cover, watched by an operator-supplied name and port, plus a
-push monitor for jobs with no port at all. Three live defects go with it. The plan is in
-[PLAN-0.7.5.md](PLAN-0.7.5.md). After that, 0.8.0 adds Windows, gated on a machine existing to test
-against, because Task Scheduler is not systemd and a claim without a machine under it is not a claim.
+Next is 0.8.0, which adds Windows, gated on a machine existing to test against, because Task Scheduler
+is not systemd and a claim without a machine under it is not a claim.
 
 ### Deliberately not doing
 
@@ -1026,7 +1061,7 @@ the product terminates TLS, it does not issue or renew. A free-form probe builde
 that a card means a known thing. Arch Linux: rolling release moves the runtime underneath a static
 binary tested against a snapshot, and the failure mode is subtle rather than loud.
 
-### Open
+#### Open
 
 Windows is scheduled as 0.8.0, moved back from 0.7.5. Graph granularity, per-service against per-node,
 is not settled and is not urgent. Push client and VAPID storage were settled during 0.7.0 and are
@@ -1034,6 +1069,325 @@ recorded in the design section above.
 
 ---
 
+The plan that produced 0.7.5 is kept below verbatim, because the reasoning behind a change is worth
+more than the changelog line it turns into.
+
+**Why this version:** the catalog decides what this program can see. Twenty-three entries is a short
+list, and every service not on it is invisible to the dashboard. No amount of curating that list fixes
+it, because the set of things people run is unbounded. So this version adds a way in for the two cases
+the catalog cannot cover: a service with a port that nobody has written an entry for, and a job that
+has no port at all.
+
+Four smaller things ride along, and three of them are defects rather than features.
+
+### Done when
+
+An operator adds a service that is not in the catalog, by name and port, and watches it go up and down.
+An operator adds a cron job or script, copies a URL into their crontab, and gets one alert when the job
+stops running. A certificate that expires in twelve days says so on the card. A pause button silences a
+machine for an hour and it resumes by itself. A service that stays down keeps reminding you. And the
+401 bug is gone: a service answering 401 when the config asked for 200 no longer reads up.
+
+---
+
+### The defects first, because they are already live
+
+#### D1. `expect_status` is silently overridden
+
+`probe_http` has two branches that disagree. In the 2xx/3xx branch an explicit `expect_status` is
+honoured; in the 4xx/5xx branch `ALIVE_CODES` wins regardless:
+
+```rust
+if ALIVE_CODES.contains(&code) { return result(STATE_UP, …) }   // 401 is UP even if you asked for 200
+```
+
+So the one case a signature is meant to catch, a service that is up but not the one you think, reads
+green. Fixed as part of the status-list work below.
+
+#### D2. A burst alert reports the wrong number
+
+`Digest::drain` takes at most `max_items` (12) and renders `"{n} services down"` from what it took. With
+fifteen services down, the operator is told twelve. The count has to be the true count.
+
+#### D3. `expected_off` is a promise nothing keeps
+
+The field parses, survives the API round trip, and no code reads it. The catalog comment says it
+excludes a service from uptime; nothing does. The behaviour it described is what `ignored` already
+provides, so the field is removed and the comment corrected. Deleting a dead field is the honest fix;
+wiring a second mechanism that duplicates one already on the card would be worse.
+
+---
+
+### W1. Two new kinds of addable thing
+
+Both live at the **top of the add dropdown**, in their own neon treatment, above the catalog entries.
+They are tools rather than services, so they are never discovered and the scan is untouched.
+
+The picker currently renders `catalogEntries` in one flat loop. It gains a fixed header block rendered
+before that loop: two rows, both with `svc-opt-custom` styling (an accent border and accent text, not a
+new colour system), and both opening a form rather than writing a block immediately.
+
+#### Custom HTTP service
+
+Four fields, and one of them has a default that matters:
+
+| Field | Default | Note |
+|---|---|---|
+| Name | empty | anything; may duplicate a catalog name |
+| Port | empty | 1-65535, validated before writing |
+| Path | `/` | so `http://host:port/health` is expressible |
+| Must contain | empty | **optional** |
+
+**The signature is optional here, and required in the catalog.** That asymmetry is the whole design.
+`catalog::parse` refuses an http entry without `verify_contains` because a shipped entry claiming a
+default port must prove identity, or any listener on that port becomes "Sonarr". A custom entry has no
+default port, and the operator typed this one after looking at their own machine, so the burden of it
+being the right service is theirs.
+
+Leaving the field empty is allowed and is **visible**: the card carries `no signature` beside the port,
+so a check that only proves "something answered" says so rather than passing as verified. The form's
+helper text says it once: a word from the page that proves it is yours, and that blank means the check
+only proves a listener exists.
+
+Written as an ordinary `[[service]]` block, so nothing about the config format changes:
+
+```toml
+[[service]]
+id = "my-blog"
+name = "My Blog"
+group = "Custom"
+probe = "http"
+target = "http://192.0.2.20:8081/status"
+contains = "my blog"
+ports = "8081"
+```
+
+`id` is slugged from the name and auto-suffixed on collision exactly as catalog instances already are
+(`sonarr-8990`), so two services called "My Blog" both exist.
+
+#### Custom push monitor
+
+For a cron job, a systemd timer, a script, or anything on a machine where nothing can be installed.
+Three fields:
+
+| Field | Default | Note |
+|---|---|---|
+| Name | empty | anything |
+| Expect a beat every | 15 minutes | 1 minute to 7 days |
+| Grace | 25% of the interval | how late a beat may be before down |
+
+On save it writes the service and shows the URL **once**, with a Copy button:
+
+```
+curl -fsS -X POST -H "Authorization: Bearer <secret>" \
+  http://head:8771/api/beat/my-nightly-backup
+```
+
+The secret is generated per service, stored as a SHA-256 digest in `settings`, and displayed exactly
+once, the same discipline the pairing flow already uses, for the same reason. Losing it means
+regenerating, which for a crontab line is a one-line edit.
+
+**The URL points at the report port, not the dashboard.** A script has no session and must not need
+one. `/api/beat/<id>` is added to `REPORTS_PORT_ROUTES`, which today is exactly
+`["/api/report", "/api/health"]` and is pinned by a count test that must be updated with it.
+
+The probe reads no socket and makes no connection. It compares the stored beat timestamp against
+`interval + grace` and returns `up` or `down`. That is the shape of `watchdog.rs`, which is the
+existing proof that a missing beat is a state, not an error.
+
+State lives in `service_state.last_detail` (a beat epoch) and `since_ts`, so no new table is needed.
+When a push service is removed, its digest row goes with it.
+
+---
+
+### W2. Certificate expiry, checked daily
+
+A probe cannot see a certificate without a TLS handshake, and `ureq` 2 does not expose the peer
+certificate. `ureq` 3 added `tls_info()`, but migrating every call site is a version of its own work
+and not worth a card detail.
+
+So: a **separate** handshake, in the expiry check only, using `rustls` and the same connector the
+server already builds for inbound TLS. Roughly forty lines, one connection per https service per day,
+`ureq` untouched.
+
+- **Cost:** one extra TLS connection per https service, once per 24 hours. Negligible.
+- **Cooloff:** the expiry is remembered per service and re-checked 24 hours later. A certificate's
+  expiry does not move between polls.
+- **Immediate re-check** when a TLS pair is uploaded, because the operator just changed the thing the
+  cache describes and a stale date for a day would look like a bug.
+- **Where it shows:** in the card's `detail`, appended to the existing text:
+  `HTTP 200 · cert expires in 12 days`. Under 21 days it becomes `degraded`, so the card turns amber
+  before it turns red. Under 7 days the wording is `cert expires in 3 days`.
+- **Failure to read is not a failure of the service.** If the handshake fails, the detail says
+  `cert unreadable` and the state stays whatever the HTTP probe said. Expiry cannot make a working
+  service look down.
+
+---
+
+### W3. Pause windows
+
+One button per machine and per service, with a dropdown: 15 minutes, 30 minutes, 1 hour, 3, 6, 12, 24
+hours, plus Resume.
+
+Stored as an absolute epoch (`paused_until`), never a countdown. A countdown restarts on every
+restart, and a pause that never ends is an alerts-off switch nobody remembers flipping.
+
+- **The probe keeps running.** Pausing silences messages; it does not stop measuring, because the
+  samples are what prove the machine came back.
+- **Alerts are suppressed, state is recorded.** A service that goes down during a pause is `down` on
+  the card, in amber rather than red.
+- **One message when the window closes, if the service is still down.** Otherwise a planned reboot
+  hides a real outage behind the plan.
+- **The card stays visible** and says how much is left: `paused · 47 min remaining`. A card that
+  disappears reads as broken monitoring.
+- **Counters:** pauses are excluded from uptime the same way `ignored` is, so a planned window cannot
+  drag a service's percentage down.
+
+Both a machine-level pause and a service-level one, because restarting a box is the common case and
+ticking ten services to do it is the reason people switch alerting off.
+
+---
+
+### W4. Re-alerting while down
+
+A service down at midnight and still down at nine delivered one message. It now repeats.
+
+- **Interval: 6 hours**, from the last message sent rather than from the transition, so a restart in
+  the middle does not fire six messages at once.
+- **It survives a restart.** The last-sent time is stored, not held in memory.
+- **It goes through the same rate limiter** as everything else, so a re-alert cannot be the thing that
+  trips the ceiling.
+- **One message per re-alert cycle, not per service.** A burst re-alert is the same rendering as a
+  burst alert: the count, not the names.
+
+#### The digest rewrite (D2)
+
+```rust
+if items.len() == 1 { return items; }                       // the name is the information
+let n = items.len();                                        // the true count, not max_items
+vec![Event { title: format!("{n} services down"), message: String::new(), … }]
+```
+
+One service down is named, because the name is the whole message. Two or more says only how many,
+because the list is unreadable on a phone and the dashboard is one tap away. `max_items` stops
+affecting correctness, but it still drops events from the count, so it is raised to a ceiling no
+realistic machine reaches and the constant is renamed to say what it now means.
+
+---
+
+### W5. Status codes as a list
+
+```toml
+expect_status = [200, 301, 302]
+expect_status = ["200-299"]
+expect_status = 0            # unchanged meaning: any code that answers
+```
+
+- Parsed to `Vec<u16>`, ranges expanded at load, empty means "any".
+- **`ALIVE_CODES` stops overriding an explicit expectation.** That is D1: if `expect_status` is set,
+  it decides, and 401 in `ALIVE_CODES` only applies when no expectation was given.
+- The detail string names what was wanted: `HTTP 401 (wanted 200-299)`.
+
+#### Catalog entries stay loose; a custom check without a signature does not
+
+Two different jobs are being done here and conflating them would break working installs.
+
+A **catalog entry** proves identity by signature. All thirteen http entries carry a `verify_path` and a
+`verify_contains`, and `parse()` refuses one that does not. So the status code is not what identifies
+the service: the fragment in the body is. Tightening the code would add nothing and would break the
+two entries that answer 401 unauthenticated, v2raya among them.
+
+A **custom entry** may have no signature at all. Then the code is the only evidence there is, and the
+safe default is `200-299`, because "some listener answered" is not a monitor.
+
+| | Signature | Status code |
+|---|---|---|
+| Catalog entry | required, verified | loose (any answering code), unchanged |
+| Custom with signature | given by the operator | loose, like a catalog entry |
+| Custom without signature | none, and the card says so | **`200-299`**, the one safety net left |
+
+No catalog entry changes behaviour, and no user's config changes behaviour on upgrade. The stricter
+default applies only where this version creates something new.
+
+---
+
+### W6. Card changes
+
+Every custom card shows its port. Catalog cards already do; the custom ones need it because two
+services may share a name.
+A custom http service whose signature field was left blank carries `no signature` beside its port.
+`unavailable` says how long: `last heard from 14 min ago` dates itself and needs no legend.
+The silence alert counts what is missing: `workshop stopped reporting · 14 services unknown`.
+"Unknown" is the honest word and it pre-empts the question.
+Settings carries one line: a machine that stops reporting shows its services as unavailable, not
+down, because silence is not the same as failure.
+
+---
+
+### Order of work
+
+Each is its own commit, and the first three are checkable before any feature exists.
+
+1. **D1**: `expect_status` honoured in both branches. One test per branch.
+2. **D2**: digest counts what it has. One test with fifteen events.
+3. **D3**: `expected_off` deleted, comment corrected, its round-trip test removed.
+4. **W5**: status lists, parser and probe. Default becomes `200-299`.
+5. **W1a**: custom http service: form, slug, write, card port, `no signature`.
+6. **W1b**: custom push monitor: secret, `/api/beat`, report-port allowlist, probe kind.
+7. **W4**: re-alert timer and the burst rendering it depends on.
+8. **W3**: pause windows, both scopes.
+9. **W2**: certificate expiry, daily, with the upload trigger.
+10. **W6**: card wording.
+
+### Tests that must exist
+
+- A 401 with `expect_status = 200` reads **degraded**, and with no expectation reads **up**. This is
+  D1 and it must be pinned in both directions.
+- Fifteen simultaneous outages produce one message whose text contains `15`.
+- One outage produces a message containing the service name.
+- A custom http service with an empty `contains` is accepted by the config parser, while a **catalog**
+  entry with an empty `verify_contains` is still refused. The asymmetry is the feature.
+- `/api/beat` answers 401 with no secret, 200 with the right one, 401 with another service's secret, and
+  404 for an unknown id.
+- A beat older than `interval + grace` reads `down`; a fresh one reads `up`.
+- `["200-299"]` parses to the same set as `[200, 201, … 299]` for a representative sample, and a code
+  outside the range reads degraded.
+- A paused service records state changes but sends nothing, and sends exactly one message when the
+  window closes while it is still down.
+- A re-alert does not fire twice within six hours across a process restart.
+
+### Deliberately not in this version
+
+- **Discovery of custom entries.** They have no default port; the operator supplies one. The scan finds
+  official entries only, unchanged.
+- **`ureq` 3.** The expiry check uses its own handshake rather than paying for a migration.
+- **Per-service notification routing.** Every route still receives every event.
+- **Windows.** 0.8.0, gated on a machine existing to test against.
+- **A signature for push monitors.** There is nothing to verify: the beat itself is the proof.
+
+### Open questions settled while writing this
+
+The dropdown placement, the neon treatment, the discovery boundary, the per-service secret, the
+absolute pause deadline, and the 6-hour re-alert interval were all decided before this document was
+written. What remains genuinely open is the certificate handshake: whether `rustls` in the current
+dependency set can read `notAfter` without a new crate, which is the first thing to check when W2
+starts, and if it cannot, W2 is where the extra dependency is argued for.
+---
+## How this was built
+
+The code was written by AI agents running Hermes Agent, under my direction. I did not type it, and I
+am not going to imply otherwise.
+
+What I did was the part that decides whether the result is any good. I set the constraints: native
+install only, no container, one binary with independent `serve` and `report_to` settings instead of a
+mode switch, a catalog of known services instead of a free-form probe builder. I chose what to leave
+out, which was most of it. I read the diffs, ran it against my own machines, and reported what broke.
+
+The tests were written by the AI as well, which is worth knowing when you weigh them: they encode the
+same understanding that produced the code. Read the code before you trust it with anything that
+matters, expect rough edges, and treat support as best-effort. The licence says the software comes
+with no warranty, and in this case that is not boilerplate.
+---
 ## Honest limits
 
 Maintained around other work, so issues may sit for a while. GPU utilisation is not available on macOS
