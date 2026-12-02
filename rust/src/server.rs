@@ -702,6 +702,7 @@ pub const DASHBOARD_ROUTES: &[&str] = &[
     "/api/catalog",
     "/api/services",
     "/api/services/add",
+    "/api/services/add-custom",
     "/api/services/remove",
     "/api/services/rename",
     "/api/telegram",
@@ -1120,6 +1121,58 @@ fn route(
                 }
             }
             (200, json_ct, json_bytes(&body), true)
+        }
+        ("POST", _) if normalized == "/api/services/add-custom" => {
+            if req.body.len() > MAX_BODY {
+                return (413, json_ct, json_bytes(&json!({"ok": false, "error": "body too large"})), false);
+            }
+            let body: Value = serde_json::from_slice(&req.body).unwrap_or(json!({}));
+            let path = crate::settings::target(&app.cfg);
+            let s = |k: &str| body.get(k).and_then(|v| v.as_str()).unwrap_or("").to_string();
+            let kind = s("kind");
+            let name = s("name");
+            // One endpoint, two shapes: a port-based check and a push monitor want different fields
+            // and nothing else in common, so the discriminator is explicit rather than guessed.
+            let result = match kind.as_str() {
+                "http" => {
+                    let port = body.get("port").and_then(|v| v.as_u64()).unwrap_or(0) as u16;
+                    crate::settings::add_custom_service(&path, &name, port, &s("path"), &s("contains"))
+                }
+                "push" => {
+                    let interval = body.get("interval_s").and_then(|v| v.as_i64()).unwrap_or(0);
+                    let grace = body.get("grace_s").and_then(|v| v.as_i64()).unwrap_or(0);
+                    crate::settings::add_push_service(&path, &name, interval, grace)
+                }
+                other => Err(format!("unknown custom kind {other:?}")),
+            };
+            match result {
+                Ok(id) => {
+                    let mut payload = json!({"ok": true, "id": id});
+                    // A push monitor's secret is shown exactly once, here, and never again: only its
+                    // digest is stored. Losing it means regenerating, which for a crontab line is a
+                    // one-line edit.
+                    if kind == "push" {
+                        let secret = crate::auth::random_bytes(24)
+                            .map(|b| crate::auth::hex(&b))
+                            .unwrap_or_default();
+                        let digest = crate::ingest::token_digest(&secret);
+                        if let Err(e) = db::set_beat_secret(&app.cfg.db_path, &id, &digest) {
+                            return (500, json_ct, json_bytes(&json!({"ok": false, "error": e})), false);
+                        }
+                        let port = app.cfg.report_port.unwrap_or(8771);
+                        payload["secret"] = json!(secret);
+                        payload["url"] = json!(format!(
+                            "http://<this-machine>:{port}/api/beat/{id}"
+                        ));
+                        payload["curl"] = json!(format!(
+                            "curl -fsS -X POST -H \"Authorization: Bearer {secret}\" \\
+                             http://<this-machine>:{port}/api/beat/{id}"
+                        ));
+                    }
+                    (200, json_ct, json_bytes(&payload), false)
+                }
+                Err(e) => (400, json_ct, json_bytes(&json!({"ok": false, "error": e})), false),
+            }
         }
         (m, p) if (m == "GET" || m == "HEAD") && (p == "/api/auth/status" || p == "/status/api/auth/status") => {
             // Booleans only. Naming the operator, or hinting how close a password was, would be a
@@ -2472,6 +2525,138 @@ mod tests {
         ConnMeta::new(ListenerRole::Dashboard, Some("127.0.0.1:50000".parse().unwrap()))
     }
 
+    /// The custom-service route writes a block that the config parser accepts, and gives a push
+    /// monitor a secret exactly once.
+    ///
+    /// Both halves matter: a written block that does not parse is worse than no add button, and a
+    /// secret that is stored in the clear defeats the point of hashing the node tokens.
+    #[test]
+    fn adding_a_custom_http_service_writes_a_parseable_block() {
+        let dir = std::env::temp_dir().join(format!("of-custom-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = dir.join("status.db");
+        let cfg_path = dir.join("config.toml");
+        let _ = std::fs::remove_file(&db);
+        crate::db::init(&db).unwrap();
+        std::fs::write(
+            &cfg_path,
+            format!("db_path = \"{}\"\n\n[node]\nid = \"c\"\n\n[serve]\nenabled = true\nbind = \"127.0.0.1\"\nport = 8791\nreport_port = 8790\n", db.display()),
+        )
+        .unwrap();
+        crate::auth::set_password(&db, "test-password-123").unwrap();
+        let token = crate::auth::mint(&db).unwrap();
+        let cfg = crate::config::load(Some(&cfg_path)).unwrap();
+        let app = Arc::new(App::new(cfg, 30));
+        let mut cookie = None;
+        let mut headers = std::collections::HashMap::new();
+        headers.insert("cookie".into(), format!("of_session={token}"));
+
+        // A name with punctuation, to exercise the slug.
+        let body = json!({
+            "kind": "http", "name": "My Blog!", "port": 8081,
+            "path": "/status", "contains": "my blog"
+        })
+        .to_string();
+        let req = Request {
+            method: "POST".into(),
+            path: "/api/services/add-custom".into(),
+            query: Default::default(),
+            headers: headers.clone(),
+            body: body.into_bytes(),
+            declared_len: 0,
+        };
+        let (code, _, payload, _) = route(&req, &app, loopback(), &mut cookie);
+        assert_eq!(code, 200, "{}", String::from_utf8_lossy(&payload));
+        let v: Value = serde_json::from_slice(&payload).unwrap();
+        assert_eq!(v["id"], "my-blog", "the id is slugged from the name");
+
+        // The written file must load. This is the assertion that makes the route worth having.
+        let reloaded = crate::config::load(Some(&cfg_path)).expect("the written block must parse");
+        let svc = reloaded
+            .services
+            .iter()
+            .find(|s| s.id == "my-blog")
+            .expect("the service must be in the config");
+        assert_eq!(svc.probe, "http");
+        assert_eq!(svc.ports, "8081");
+        assert!(svc.target.ends_with(":8081/status"), "{}", svc.target);
+        assert!(svc.expect_status.is_empty(), "a signature was given, so no code expectation");
+        assert_eq!(svc.contains, "my blog");
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// With no signature the status code becomes the check, and the block still parses.
+    #[test]
+    fn a_custom_service_without_a_signature_expects_a_2xx() {
+        let dir = std::env::temp_dir().join(format!("of-custom2-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let cfg = dir.join("config.toml");
+        std::fs::write(&cfg, "[node]\nid = \"x\"\n").unwrap();
+        let id = crate::settings::add_custom_service(&cfg, "Jellyfin Box", 8096, "", "").unwrap();
+        assert_eq!(id, "jellyfin-box");
+        let reloaded = crate::config::load(Some(&cfg)).expect("must parse");
+        let svc = reloaded.services.iter().find(|s| s.id == id).unwrap();
+        assert_eq!(svc.expect_status, (200..=299).collect::<Vec<_>>());
+        assert!(svc.contains.is_empty());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// A push monitor needs no target, and its secret is returned once.
+    #[test]
+    fn adding_a_push_monitor_returns_a_secret_and_stores_only_its_digest() {
+        let dir = std::env::temp_dir().join(format!("of-push-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = dir.join("status.db");
+        let cfg_path = dir.join("config.toml");
+        crate::db::init(&db).unwrap();
+        std::fs::write(
+            &cfg_path,
+            format!("db_path = \"{}\"\n\n[node]\nid = \"p\"\n\n[serve]\nenabled = true\nbind = \"127.0.0.1\"\nport = 8791\nreport_port = 8790\n", db.display()),
+        )
+        .unwrap();
+        crate::auth::set_password(&db, "test-password-123").unwrap();
+        let token = crate::auth::mint(&db).unwrap();
+        let cfg = crate::config::load(Some(&cfg_path)).unwrap();
+        let app = Arc::new(App::new(cfg, 30));
+        let mut cookie = None;
+        let mut headers = std::collections::HashMap::new();
+        headers.insert("cookie".into(), format!("of_session={token}"));
+
+        let body = json!({"kind":"push","name":"Nightly Backup","interval_s":900,"grace_s":300}).to_string();
+        let req = Request {
+            method: "POST".into(), path: "/api/services/add-custom".into(),
+            query: Default::default(), headers: headers.clone(),
+            body: body.into_bytes(), declared_len: 0,
+        };
+        let (code, _, payload, _) = route(&req, &app, loopback(), &mut cookie);
+        assert_eq!(code, 200, "{}", String::from_utf8_lossy(&payload));
+        let v: Value = serde_json::from_slice(&payload).unwrap();
+        let secret = v["secret"].as_str().expect("a secret must be returned").to_string();
+        assert!(v["curl"].as_str().unwrap().contains("/api/beat/nightly-backup"));
+
+        // Stored as a digest, never in the clear.
+        let stored = db::beat_secret(&db, "nightly-backup").expect("a digest must be stored");
+        assert_eq!(stored, crate::ingest::token_digest(&secret));
+        assert_ne!(stored, secret, "the secret itself must not be in the database");
+
+        // And the beat route accepts it.
+        let body = json!({}).to_string();
+        let req = Request {
+            method: "POST".into(), path: "/api/beat/nightly-backup".into(),
+            query: Default::default(),
+            headers: std::collections::HashMap::from([(
+                "authorization".to_string(),
+                format!("Bearer {secret}"),
+            )]),
+            body: body.into_bytes(), declared_len: 0,
+        };
+        let (code, _, payload, _) = route(&req, &app, loopback(), &mut cookie);
+        assert_eq!(code, 200, "{}", String::from_utf8_lossy(&payload));
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
     /// End to end through the real route: the local machine must be renameable and the name must
     /// survive a re-read from `/api/nodes`.
     ///
@@ -2596,9 +2781,18 @@ mod tests {
             from = lit_start + close;
         }
 
+        // A route with an id in the path is classified by its prefix, because there is one entry in
+        // the list and many possible ids. Without this, every test that spells a concrete id would
+        // report a served-but-unclassified route.
+        let classified = |r: &str| {
+            DASHBOARD_ROUTES.contains(&r)
+                || DASHBOARD_ROUTES
+                    .iter()
+                    .any(|d| d.ends_with('/') && r.starts_with(d))
+        };
         let mut missing: Vec<String> = in_router
             .iter()
-            .filter(|r| !DASHBOARD_ROUTES.contains(&r.as_str()))
+            .filter(|r| !classified(r.as_str()))
             .cloned()
             .collect();
         missing.sort();
@@ -2606,7 +2800,10 @@ mod tests {
 
         let mut phantom: Vec<String> = DASHBOARD_ROUTES
             .iter()
-            .filter(|r| !in_router.iter().any(|x| x == *r))
+            .filter(|r| {
+                !in_router.iter().any(|x| x == *r)
+                    && !(r.ends_with('/') && in_router.iter().any(|x| x.starts_with(*r)))
+            })
             .map(|s| s.to_string())
             .collect();
         phantom.sort();
@@ -2628,7 +2825,7 @@ mod tests {
         // match arms themselves. This stays as a cheap smoke check on the literal.
         assert_eq!(
             DASHBOARD_ROUTES.len(),
-            38,
+            39,
             "a route was added; classify it deliberately"
         );
 

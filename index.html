@@ -501,6 +501,14 @@
     /* Every platform mark is monochrome: it inherits the text colour rather than carrying a brand
        colour, so the dropdown reads as one control and not as three logos. */
     .node-picker .svc-picker-ico svg, .svc-opt-ico svg { display: block; }
+    /* Custom entries are a different kind of thing from a catalog entry: a tool the operator
+       configures rather than a known product. The accent says so before the label is read. */
+    .svc-opt-custom {
+      border-left: 2px solid var(--accent, #10b981);
+      background: color-mix(in srgb, var(--accent, #10b981) 8%, transparent);
+    }
+    .svc-opt-custom .svc-opt-name { color: var(--accent, #10b981); font-weight: 600; }
+    .svc-opt-custom:hover { background: color-mix(in srgb, var(--accent, #10b981) 14%, transparent); }
     .node-select {
       flex: 1;
       min-width: 0;
@@ -2432,6 +2440,62 @@
                 <input type="number" id="set-catalog-port" placeholder="port" min="1" max="65535" />
                 <button class="settings-btn" id="set-add-service" type="button">Verify and add</button>
               </div>
+
+              <!-- Custom entries. Shown only after the picker's custom row is chosen, because the
+                   fields differ: a port-based check wants a port and a path, a push monitor wants an
+                   interval and nothing to dial. -->
+              <div id="set-custom-form" hidden>
+                <h3 class="pair-subtitle" id="set-custom-title">Custom service</h3>
+                <p class="settings-hint" id="set-custom-hint"></p>
+                <label class="settings-field">
+                  <span>Name</span>
+                  <input type="text" id="set-custom-name" placeholder="My Blog" />
+                </label>
+                <div id="set-custom-http-fields">
+                  <label class="settings-field">
+                    <span>Port</span>
+                    <input type="number" id="set-custom-port" placeholder="8080" min="1" max="65535" />
+                  </label>
+                  <label class="settings-field">
+                    <span>Path</span>
+                    <input type="text" id="set-custom-path" placeholder="/" />
+                  </label>
+                  <label class="settings-field">
+                    <span>Must contain (optional)</span>
+                    <input type="text" id="set-custom-contains" placeholder="a word from the page" />
+                  </label>
+                  <p class="settings-hint">
+                    A word from the page that proves it is yours. Leave it blank and the check only
+                    proves something answered on that port, so the card says so and the status code
+                    becomes the test (200-299).
+                  </p>
+                </div>
+                <div id="set-custom-push-fields" hidden>
+                  <label class="settings-field">
+                    <span>Expect a beat every</span>
+                    <select id="set-custom-interval">
+                      <option value="60">1 minute</option>
+                      <option value="300">5 minutes</option>
+                      <option value="900" selected>15 minutes</option>
+                      <option value="3600">1 hour</option>
+                      <option value="21600">6 hours</option>
+                      <option value="43200">12 hours</option>
+                      <option value="86400">1 day</option>
+                      <option value="604800">1 week</option>
+                    </select>
+                  </label>
+                  <p class="settings-hint">
+                    Nothing is dialled: your script calls a URL when it finishes, and a missing call is
+                    the failure. The URL is shown once, after adding.
+                  </p>
+                </div>
+                <div class="settings-row">
+                  <button class="settings-btn" id="set-custom-save" type="button">Add</button>
+                  <button class="settings-btn" id="set-custom-cancel" type="button">Cancel</button>
+                </div>
+                <p class="settings-note" id="set-custom-note"></p>
+              </div>
+
               <p class="settings-note" id="set-add-note"></p>
             </div>
           </div>
@@ -4138,6 +4202,101 @@
         } catch (e) { if (note) note.textContent = 'add failed: ' + e; }
       }
 
+      // ---- custom entries ----
+      // Two kinds behind one form, because they share nothing but a name. `customKind` decides which
+      // fields are shown and which shape is posted.
+      let customKind = 'http';
+
+      function openCustomForm(kind) {
+        customKind = kind;
+        const form = document.getElementById('set-custom-form');
+        const note = document.getElementById('set-custom-note');
+        if (!form) return;
+        form.hidden = false;
+        if (note) note.textContent = '';
+        const isHttp = kind === 'http';
+        document.getElementById('set-custom-http-fields').hidden = !isHttp;
+        document.getElementById('set-custom-push-fields').hidden = isHttp;
+        document.getElementById('set-custom-title').textContent =
+          isHttp ? 'Custom HTTP service' : 'Custom push monitor';
+        document.getElementById('set-custom-hint').textContent = isHttp
+          ? 'Watches a port you are running something on that the catalog does not know.'
+          : 'Watches a job that runs on a schedule and tells us when it finishes.';
+        const name = document.getElementById('set-custom-name');
+        if (name) { name.value = ''; name.focus(); }
+      }
+
+      function closeCustomForm() {
+        const form = document.getElementById('set-custom-form');
+        if (form) form.hidden = true;
+      }
+
+      async function saveCustomService() {
+        const note = document.getElementById('set-custom-note');
+        const val = (id) => (document.getElementById(id) || {}).value || '';
+        const name = val('set-custom-name').trim();
+        if (!name) { if (note) note.textContent = 'a name is needed'; return; }
+        const body = { kind: customKind, name };
+        if (customKind === 'http') {
+          const port = parseInt(val('set-custom-port'), 10);
+          if (!port || port < 1 || port > 65535) {
+            if (note) note.textContent = 'a port between 1 and 65535 is needed';
+            return;
+          }
+          body.port = port;
+          body.path = val('set-custom-path').trim() || '/';
+          body.contains = val('set-custom-contains').trim();
+        } else {
+          const interval = parseInt(val('set-custom-interval'), 10) || 900;
+          body.interval_s = interval;
+          // A quarter of the interval, so a job that runs slightly long is not called late. Stored
+          // separately, so a later version can make it an operator choice.
+          body.grace_s = Math.max(60, Math.round(interval / 4));
+        }
+        const btn = document.getElementById('set-custom-save');
+        if (btn) { btn.disabled = true; btn.textContent = 'Adding...'; }
+        try {
+          const res = await api('/api/services/add-custom', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(body),
+          });
+          if (!res || !res.ok) {
+            if (note) note.textContent = (res && res.error) || 'add failed';
+            return;
+          }
+          closeCustomForm();
+          // A push monitor's secret exists only in this response: only its digest is stored, so this
+          // is the one chance to copy it.
+          if (res.secret) {
+            if (note) {
+              note.textContent = 'Copy this now, it is shown once: ';
+              const code = document.createElement('code');
+              code.style.userSelect = 'all';
+              code.style.wordBreak = 'break-all';
+              code.textContent = res.curl;
+              note.appendChild(code);
+            }
+          } else {
+            const addNote = document.getElementById('set-add-note');
+            if (addNote) addNote.textContent = 'added ' + res.id;
+          }
+          await fetch(POLL_ENDPOINT, { cache: 'no-store' }).catch(() => {});
+          await fetchStatus(true);
+          loadServices(true);
+          loadCandidates();
+        } catch (e) {
+          if (note) note.textContent = 'add failed: ' + e;
+        } finally {
+          if (btn) { btn.disabled = false; btn.textContent = 'Add'; }
+        }
+      }
+
+      document.getElementById('set-custom-save')
+        ?.addEventListener('click', saveCustomService);
+      document.getElementById('set-custom-cancel')
+        ?.addEventListener('click', closeCustomForm);
+
       // ---- custom service picker ----
       let catalogEntries = [];
       let pickedService = null;
@@ -4173,6 +4332,33 @@
           monitored.add(String(id).toLowerCase());
         }
         menu.textContent = '';
+
+        // The two custom entries sit above the catalog, in their own accent, because they are tools
+        // rather than products: one watches a port nobody wrote an entry for, the other watches a job
+        // that has no port at all. Neither is discoverable, since a custom check has no default port
+        // and a push monitor has no target, so they only ever appear here.
+        for (const c of [
+          { kind: 'http', name: 'Custom HTTP service', hint: 'a port and a path you choose' },
+          { kind: 'push', name: 'Custom push monitor', hint: 'a job that calls us when it runs' },
+        ]) {
+          const opt = document.createElement('button');
+          opt.className = 'svc-opt svc-opt-custom';
+          opt.type = 'button';
+          opt.dataset.custom = c.kind;
+          const ico = document.createElement('span');
+          ico.className = 'svc-opt-ico';
+          ico.innerHTML = getGroupIconSvg('Custom');
+          const nm = document.createElement('span');
+          nm.className = 'svc-opt-name';
+          nm.textContent = c.name;
+          const hint = document.createElement('span');
+          hint.className = 'svc-opt-group';
+          hint.textContent = c.hint;
+          opt.appendChild(ico); opt.appendChild(nm); opt.appendChild(hint);
+          opt.addEventListener('click', () => { openCustomForm(c.kind); closePicker(); });
+          menu.appendChild(opt);
+        }
+
         for (const e of catalogEntries) {
           const opt = document.createElement('button');
           opt.className = 'svc-opt';
