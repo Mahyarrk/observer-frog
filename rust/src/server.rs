@@ -1510,7 +1510,7 @@ fn route(
                     .map(|c| json!({
                         "id": c.id, "name": c.name, "group": c.group,
                         "probe": c.probe, "default_port": c.default_port,
-                        "expected_off": c.expected_off, "detail": c.detail,
+                        "detail": c.detail,
                     }))
                     .collect()
             };

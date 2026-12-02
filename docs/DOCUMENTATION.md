@@ -824,10 +824,6 @@ The route test compares the route list against a hardcoded count and against the
 never scans the router's match arms, so a route added to the router without being classified still
 passes. The list is correct today; the check is decorative.
 
-`catalog::Entry::expected_off` is carried all the way to the API and then ignored. The field exists,
-parses and survives the round trip, but nothing consults it when computing uptime. The `ignored` table
-is the working mechanism.
-
 A notification's secret can leak through a transport error, because the HTTP client's error strings
 embed the request URL and Telegram's bot token lives in that URL's path. The token is scrubbed before
 logging. Any future channel that puts a secret in a URL must do the same.
@@ -837,7 +833,7 @@ logging. Any future channel that puts a secret in a URL must do the same.
 ## Testing
 
 ```bash
-cd rust && cargo test        # 212 tests
+cd rust && cargo test        # 223 tests
 ```
 
 Every rule in the invariants table has a test named after it. One test does not check behaviour at all:
@@ -889,7 +885,7 @@ Shipped so far:
 | 0.7.0 | Delivery off the poll thread; alerts name devices; web push on both phone platforms; Backup |
 | 0.7.1 | A device name set in Settings now persists, including for the head's own machine |
 
-**0.7.1 is the current release.** 212 tests, one source tree, macOS and two Linux distributions, two
+**0.7.1 is the current release.** 223 tests, one source tree, macOS and two Linux distributions, two
 published binaries.
 
 Next is 0.7.5: services the catalog cannot cover, watched by an operator-supplied name and port, plus a

@@ -22,9 +22,6 @@ pub struct Entry {
     /// An interface that proves this product is running, for the platforms where it has no process.
     pub iface: String,
     pub notes: String,
-    /// Installed but normally not running. Still reported, still alerts on transitions, but kept
-    /// out of uptime arithmetic — a service that is off on purpose would otherwise read 0% for ever.
-    pub expected_off: bool,
 }
 
 impl Entry {
@@ -124,7 +121,6 @@ fn parse(source: &str, label: &str) -> Result<Vec<Entry>, ConfigError> {
                 .and_then(|v| v.as_str())
                 .unwrap_or("http")
                 .to_string(),
-            expected_off: r.get("expected_off").and_then(|v| v.as_bool()).unwrap_or(false),
         });
     }
     entries.sort_by(|a, b| a.group.cmp(&b.group).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())));
@@ -268,14 +264,7 @@ verify_contains = ""
         }
     }
 
-    #[test]
-    fn expected_off_survives_the_round_trip() {
-        let entries = load(None).unwrap();
-        let lm = by_id(&entries, "lmstudio").expect("lmstudio entry");
-        assert!(lm.expected_off, "lmstudio is off on purpose and must say so");
-        let syn = by_id(&entries, "syncthing").expect("syncthing entry");
-        assert!(!syn.expected_off, "syncthing runs continuously");
-    }
+    
 
     #[test]
     fn instantiate_builds_expected_targets() {
