@@ -892,9 +892,10 @@ Shipped so far:
 **0.7.1 is the current release.** 212 tests, one source tree, macOS and two Linux distributions, two
 published binaries.
 
-Next is 0.7.5, scope not yet decided. After that, 0.8.0 adds Windows, gated on a machine existing to
-test against, because Task Scheduler is not systemd and a claim without a machine under it is not a
-claim.
+Next is 0.7.5: services the catalog cannot cover, watched by an operator-supplied name and port, plus a
+push monitor for jobs with no port at all. Three live defects go with it. The plan is in
+[PLAN-0.7.5.md](PLAN-0.7.5.md). After that, 0.8.0 adds Windows, gated on a machine existing to test
+against, because Task Scheduler is not systemd and a claim without a machine under it is not a claim.
 
 ### Deliberately not doing
 
