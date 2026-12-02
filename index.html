@@ -2805,7 +2805,7 @@
       const API_BASE = (window.location.pathname.replace(/\/$/, '') || '');
       // Bump on every shell change. Declared before first use: a `const` referenced above its
       // declaration throws a TDZ error and takes the whole script down (it did).
-      const BUILD = 'of-98';
+      const BUILD = 'of-99';
       // Show the address actually in use, not a baked-in host.
       (function () {
         const el = document.getElementById('brand-url');
@@ -3846,10 +3846,15 @@
         }
       }
 
-      let seriesLoaded = false;
-      function ensureSeries() {
-        if (seriesLoaded) return;
-        seriesLoaded = true;
+      // Keyed on the node the series belongs to, not a one-shot flag.
+      //
+      // The flag version loaded the series once and never again, so switching nodes kept drawing the
+      // previous machine's chart, and a load that raced the saved-node restore fetched with no node
+      // at all and then latched that empty answer for the rest of the session.
+      let seriesNode = null;
+      function ensureSeries(force) {
+        if (!force && seriesNode === activeNode) return;
+        seriesNode = activeNode;
         loadSeries().then(() => {
           if (currentData) renderDashboard(currentData);
         });
@@ -6311,6 +6316,9 @@
         try { localStorage.setItem(NODE_KEY, nodeValue); } catch (_) {}
         paintNodePicker();
         API_ENDPOINT = endpointFor('/api/status');
+        // The chart is per node, so a node change has to refetch it. Without this the previous
+        // machine's history stayed on screen and read as the new machine's.
+        ensureSeries(true);
         fetchStatus(true);
       }
 
