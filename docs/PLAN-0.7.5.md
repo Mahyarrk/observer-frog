@@ -245,7 +245,7 @@ Every custom card shows its port. Catalog cards already do; the custom ones need
 services may share a name.
 A custom http service whose signature field was left blank carries `no signature` beside its port.
 `unavailable` says how long: `last heard from 14 min ago` dates itself and needs no legend.
-The silence alert counts what is missing: `mac-box stopped reporting · 14 services unknown`.
+The silence alert counts what is missing: `workshop stopped reporting · 14 services unknown`.
 "Unknown" is the honest word and it pre-empts the question.
 Settings carries one line: a machine that stops reporting shows its services as unavailable, not
 down, because silence is not the same as failure.
