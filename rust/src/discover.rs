@@ -202,7 +202,6 @@ pub struct Candidate {
     pub group: String,
     pub probe: String,
     pub default_port: u16,
-    pub expected_off: bool,
     pub state: &'static str,
     pub detail: String,
 }
@@ -231,7 +230,6 @@ pub fn candidates(entries: &[Entry], host: &str, monitored: &[String]) -> Vec<Ca
                 group: entry.group.clone(),
                 probe: entry.probe.clone(),
                 default_port: entry.default_port,
-                expected_off: entry.expected_off,
                 detail: "in this node's config".to_string(),
                 state: CAND_ALREADY,
             });
@@ -290,7 +288,6 @@ pub fn candidates(entries: &[Entry], host: &str, monitored: &[String]) -> Vec<Ca
             group: entry.group.clone(),
             probe: entry.probe.clone(),
             default_port: entry.default_port,
-            expected_off: entry.expected_off,
             state,
             detail,
         });

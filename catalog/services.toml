@@ -7,9 +7,9 @@
 # listener on that port is this service and not a coincidence. macOS AirPlay holds port 5000, so
 # "something answered" must never be enough. `parse()` rejects an entry that lacks one.
 #
-# `expected_off` marks software that is installed but normally not running. It still reports and
-# still alerts on transitions; it is only excluded from uptime arithmetic, which would otherwise
-# read 0% for ever.
+# Software that is normally stopped (LM Studio, a game server between sessions) is left out of uptime
+# by ticking **ignore** on its card. That is the same exclusion, done where the operator can see it,
+# rather than shipped as a catalog default that nobody can find.
 #
 # Scope: recognisable third-party software only. A private script, cron job or one-off service
 # belongs in the user's own config — the catalog is a starting point, not a subscription.
@@ -82,7 +82,6 @@ probe = "http"
 default_port = 1234
 verify_path = "/v1/models"
 verify_contains = "data"
-expected_off = true
 notes = "Local LLM server, OpenAI-compatible /v1/models. Normally started by hand."
 
 [[catalog]]
@@ -203,7 +202,6 @@ name = "Terraria Server"
 group = "Game Servers"
 probe = "tcp"
 default_port = 7777
-expected_off = true
 notes = "Terraria dedicated server. Usually off between sessions."
 
 [[catalog]]
