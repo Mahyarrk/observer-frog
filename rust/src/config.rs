@@ -19,6 +19,55 @@ pub const MIN_POLL_INTERVAL_S: u64 = 15;
 pub const MAX_POLL_INTERVAL_S: u64 = 60;
 
 /// The interval, or a sentence saying why it was refused.
+/// Which status codes count as "answering".
+///
+/// Three spellings, because the config file is hand-edited and each one has an obvious reader:
+///
+/// ```toml
+/// expect_status = 200            # this code only
+/// expect_status = [200, 301]     # these codes
+/// expect_status = ["200-299"]    # a range, the common case
+/// ```
+///
+/// Empty (or absent) means any answering code, which is what the catalog relies on and what every
+/// install had before this version. A range whose ends are backwards is swapped rather than refused:
+/// `[299-200]` is a typo with one obvious meaning, and failing the whole config over it would take
+/// the poller down for something the operator can see on the card.
+fn parse_status_list(v: Option<&toml::Value>) -> Vec<u16> {
+    fn one(item: &str) -> Vec<u16> {
+        let item = item.trim();
+        if let Some((a, b)) = item.split_once('-') {
+            let (Ok(a), Ok(b)) = (a.trim().parse::<u16>(), b.trim().parse::<u16>()) else {
+                return Vec::new();
+            };
+            let (lo, hi) = if a <= b { (a, b) } else { (b, a) };
+            return (lo..=hi).collect();
+        }
+        item.parse::<u16>().ok().into_iter().collect()
+    }
+    match v {
+        Some(toml::Value::Integer(n)) => {
+            let n = *n;
+            if n <= 0 || n > u16::MAX as i64 { Vec::new() } else { vec![n as u16] }
+        }
+        Some(toml::Value::String(s)) => one(s),
+        Some(toml::Value::Array(items)) => {
+            let mut out = Vec::new();
+            for it in items {
+                match it {
+                    toml::Value::Integer(n) if *n > 0 && *n <= u16::MAX as i64 => out.push(*n as u16),
+                    toml::Value::String(s) => out.extend(one(s)),
+                    _ => {}
+                }
+            }
+            out.sort_unstable();
+            out.dedup();
+            out
+        }
+        _ => Vec::new(),
+    }
+}
+
 pub fn check_poll_interval(n: u64) -> Result<u64, String> {
     if n < MIN_POLL_INTERVAL_S {
         return Err(format!(
@@ -54,7 +103,11 @@ pub struct Service {
     pub name: String,
     pub group: String,
     pub category: String,
-    pub expect_status: u16,
+    /// Which status codes count as "answering". Empty means any code that answered at all, which is
+    /// the historical behaviour and what every catalog entry still uses: those prove identity by
+    /// signature, so the code adds nothing. A custom check with no signature gets `200-299`
+    /// instead, because there the code is the only evidence there is.
+    pub expect_status: Vec<u16>,
     pub contains: String,
     pub field: String,
     pub max_age_s: i64,
@@ -427,7 +480,7 @@ fn as_service(raw: &toml::Table, where_: &str) -> Result<Service, ConfigError> {
         name,
         group,
         category: str_of(raw.get("category")),
-        expect_status: int_of(raw.get("expect_status")).max(0) as u16,
+        expect_status: parse_status_list(raw.get("expect_status")),
         contains: str_of(raw.get("contains")),
         field: str_of(raw.get("field")),
         max_age_s: int_of(raw.get("max_age_s")),
