@@ -380,8 +380,8 @@ mod tests {
     #[test]
     fn parses_macos_lsof_output() {
         let text = "COMMAND     PID  USER   FD   TYPE             DEVICE SIZE/OFF NODE NAME\n\
-                    xray      1234 person   3u  IPv4 0x1234      0t0  TCP 127.0.0.1:20171 (LISTEN)\n\
-                    vocechat  5678 person   9u  IPv6 0x5678      0t0  TCP *:3009 (LISTEN)\n";
+                    xray      1234 alice    3u  IPv4 0x1234      0t0  TCP 127.0.0.1:20171 (LISTEN)\n\
+                    vocechat  5678 alice    9u  IPv6 0x5678      0t0  TCP *:3009 (LISTEN)\n";
         let got = parse_lsof(text);
         assert_eq!(got.len(), 2);
         assert_eq!(got[0].port, 20171);

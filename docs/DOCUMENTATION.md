@@ -296,7 +296,7 @@ twice.
 [[sink]]
 type = "ntfy"
 enabled = true
-url = "http://ntfy.example.net:2586"  # your own, or empty for https://ntfy.sh
+url = "http://ntfy.example.net"  # your own, or empty for https://ntfy.sh
 topic = "observer-frog"
 token_env = ""                      # name of an env var holding a bearer token, if needed
 use_proxy = false                   # send this route through the proxy named below
@@ -451,7 +451,7 @@ A machine that stops reporting has its services marked `unavailable`, never `dow
 how long since it was last heard from. Silence is not the same as failure: a laptop whose wifi dropped
 has not had eleven services crash.
 
-The alert names what is missing rather than pretending nothing happened: `mac-box stopped reporting · 14
+The alert names what is missing rather than pretending nothing happened: `workshop stopped reporting · 14
 services unknown`.
 
 ## Push on a phone
@@ -980,8 +980,9 @@ Shipped so far:
 | 0.7.1 | A device name set in Settings now persists, including for the head's own machine |
 | 0.7.5 | Custom HTTP services and push monitors; pause windows; re-alerting; certificate expiry; status codes as a list |
 | 0.7.6 | Burst alerts name the device and the time; the chart refetches when the node changes |
+| 0.7.7 | Catalog ports match each project's own default; release binaries no longer carry a home path |
 
-**0.7.6 is the current release.** 238 tests, one source tree, macOS and two Linux distributions, two
+**0.7.7 is the current release.** 238 tests, one source tree, macOS and two Linux distributions, two
 published binaries.
 
 Next is 0.7.5: services the catalog cannot cover, watched by an operator-supplied name and port, plus a

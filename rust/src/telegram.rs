@@ -249,7 +249,7 @@ mod tests {
         let (_d, p) = setup();
         assert!(approved(&p).is_empty(), "nothing is approved before anyone asks");
 
-        let newly = note_contact(&p, "111", "user", \"User\", 100).unwrap();
+        let newly = note_contact(&p, "111", "alice", "Alice", 100).unwrap();
         assert!(newly, "a first contact is newly pending");
         // Pending is not approved: no alert goes anywhere yet.
         assert!(approved(&p).is_empty());
