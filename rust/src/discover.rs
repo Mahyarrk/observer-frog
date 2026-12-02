@@ -263,7 +263,7 @@ pub fn candidates(entries: &[Entry], host: &str, monitored: &[String]) -> Vec<Ca
                     };
                     if entry.probe == "http" {
                         let (probe_state, _, _) =
-                            crate::probes::probe_http(&svc.target, svc.expect_status, &svc.contains, svc.timeout);
+                            crate::probes::probe_http(&svc.target, &svc.expect_status, &svc.contains, svc.timeout);
                         if probe_state == crate::probes::STATE_UP && entry.has_signature() {
                             state = CAND_AVAILABLE;
                             detail = format!("listening on {port}, signature matched");
@@ -316,7 +316,7 @@ pub fn discover(entries: &[Entry], host: &str) -> Vec<Service> {
         let Ok(svc) = crate::catalog::instantiate(entry, host, None, "") else { continue };
         let (state, _, _) = crate::probes::probe_http(
             &svc.target,
-            svc.expect_status,
+            &svc.expect_status,
             &svc.contains,
             svc.timeout,
         );

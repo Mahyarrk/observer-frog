@@ -212,13 +212,30 @@ expect_status = 0            # unchanged meaning: any code that answers
 ```
 
 - Parsed to `Vec<u16>`, ranges expanded at load, empty means "any".
-- The default for an http entry becomes `200-299`, which is what people expect and what the status
-  page shows.
 - **`ALIVE_CODES` stops overriding an explicit expectation.** That is D1: if `expect_status` is set,
   it decides, and 401 in `ALIVE_CODES` only applies when no expectation was given.
-- The existing entries that rely on the 401 exception either widen their list (`["200-299", "401"]`)
-  or lose it deliberately, one entry at a time, with the reason in `notes`.
 - The detail string names what was wanted: `HTTP 401 (wanted 200-299)`.
+
+### Catalog entries stay loose; a custom check without a signature does not
+
+Two different jobs are being done here and conflating them would break working installs.
+
+A **catalog entry** proves identity by signature. All thirteen http entries carry a `verify_path` and a
+`verify_contains`, and `parse()` refuses one that does not. So the status code is not what identifies
+the service: the fragment in the body is. Tightening the code would add nothing and would break the
+two entries that answer 401 unauthenticated, v2raya among them.
+
+A **custom entry** may have no signature at all. Then the code is the only evidence there is, and the
+safe default is `200-299`, because "some listener answered" is not a monitor.
+
+| | Signature | Status code |
+|---|---|---|
+| Catalog entry | required, verified | loose (any answering code), unchanged |
+| Custom with signature | given by the operator | loose, like a catalog entry |
+| Custom without signature | none, and the card says so | **`200-299`**, the one safety net left |
+
+No catalog entry changes behaviour, and no user's config changes behaviour on upgrade. The stricter
+default applies only where this version creates something new.
 
 ---
 

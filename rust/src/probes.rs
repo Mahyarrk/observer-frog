@@ -70,7 +70,26 @@ fn human_error(text: &str) -> String {
 
 // ---------------------------------------------------------------- http
 
-pub fn probe_http(url: &str, expect_status: u16, contains: &str, timeout: f64) -> Triple {
+/// Does this status code satisfy the expectation?
+///
+/// An empty expectation means "any answering code", which is the catalog's convention: those entries
+/// prove identity by signature instead. A non-empty expectation is absolute — it beats `ALIVE_CODES`,
+/// and that is the whole point. The old code checked an explicit expectation in the 2xx branch but let
+/// `ALIVE_CODES` win in the 4xx/5xx branch, so asking for 200 still accepted 401: the one case a
+/// signature exists to catch read green.
+fn status_ok(expect: &[u16], code: u16) -> bool {
+    expect.is_empty() || expect.contains(&code)
+}
+
+/// `200-299`, or `200,301`, for the phrase a degraded card shows.
+fn describe_expect(expect: &[u16]) -> String {
+    if expect.len() > 1 && expect.windows(2).all(|w| w[1] == w[0] + 1) {
+        return format!("{}-{}", expect[0], expect[expect.len() - 1]);
+    }
+    expect.iter().map(|c| c.to_string()).collect::<Vec<_>>().join(",")
+}
+
+pub fn probe_http(url: &str, expect_status: &[u16], contains: &str, timeout: f64) -> Triple {
     let t0 = Instant::now();
     let ms = || t0.elapsed().as_millis() as i64;
 
@@ -85,8 +104,12 @@ pub fn probe_http(url: &str, expect_status: u16, contains: &str, timeout: f64) -
         Ok(resp) => {
             let code = resp.status();
             let elapsed = ms();
-            if expect_status != 0 && code != expect_status {
-                return result(STATE_DEGRADED, &format!("HTTP {code} (wanted {expect_status})"), elapsed);
+            if !status_ok(expect_status, code) {
+                return result(
+                    STATE_DEGRADED,
+                    &format!("HTTP {code} (wanted {})", describe_expect(expect_status)),
+                    elapsed,
+                );
             }
             if !contains.is_empty() {
                 // The signature may live in the body OR in the final URL: a service that
@@ -116,9 +139,21 @@ pub fn probe_http(url: &str, expect_status: u16, contains: &str, timeout: f64) -
         }
         Err(ureq::Error::Status(code, _resp)) => {
             let elapsed = ms();
-            // ureq reports 4xx/5xx as a Status error; the codes below are still "answering".
-            if expect_status != 0 && code == expect_status {
-                return result(STATE_UP, &format!("HTTP {code}"), elapsed);
+            // ureq reports 4xx/5xx as a Status error.
+            //
+            // An explicit expectation decides, and beats `ALIVE_CODES`. That ordering is the fix for
+            // a live bug: this branch used to let `ALIVE_CODES` win, so a service answering 401 read
+            // up even when the config asked for 200 — precisely the mismatch worth knowing about.
+            if !expect_status.is_empty() {
+                return if status_ok(expect_status, code) {
+                    result(STATE_UP, &format!("HTTP {code}"), elapsed)
+                } else {
+                    result(
+                        STATE_DEGRADED,
+                        &format!("HTTP {code} (wanted {})", describe_expect(expect_status)),
+                        elapsed,
+                    )
+                };
             }
             if ALIVE_CODES.contains(&code) {
                 let suffix = if code == 401 { " (Auth)" } else { "" };
@@ -431,7 +466,7 @@ pub fn probe_iface(name: &str) -> Triple {
 
 pub fn run(service: &crate::config::Service) -> Triple {
     let out = match service.probe.as_str() {
-        "http" => probe_http(&service.target, service.expect_status, &service.contains, service.timeout),
+        "http" => probe_http(&service.target, &service.expect_status, &service.contains, service.timeout),
         "tcp" => probe_tcp(&service.target, service.timeout),
         "iface" => probe_iface(&service.target),
         "process" => {
@@ -454,6 +489,80 @@ pub fn run(service: &crate::config::Service) -> Triple {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A one-request HTTP server answering a fixed status and body.
+    ///
+    /// Probe behaviour is the subject here, so the test speaks real HTTP: a hand-built `Triple` would
+    /// test the assertion instead of the code that produces it.
+    fn canned(status: u16, body: &'static str) -> (u16, std::thread::JoinHandle<()>) {
+        use std::io::{Read, Write};
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        let h = std::thread::spawn(move || {
+            if let Ok((mut s, _)) = l.accept() {
+                let mut buf = [0u8; 2048];
+                let _ = s.read(&mut buf);
+                let resp = format!(
+                    "HTTP/1.1 {status} X\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = s.write_all(resp.as_bytes());
+            }
+        });
+        (port, h)
+    }
+
+    /// D1: an explicit expectation decides, and beats `ALIVE_CODES`.
+    ///
+    /// Broken before 0.7.5: the 4xx branch let `ALIVE_CODES` win, so asking for 200 and receiving 401
+    /// still read `up`. That is the mismatch a signature exists to catch, reported as healthy.
+    #[test]
+    fn a_401_against_an_expectation_of_200_is_degraded() {
+        let (port, h) = canned(401, "");
+        let (state, detail, _) = probe_http(&format!("http://127.0.0.1:{port}/"), &[200], "", 5.0);
+        h.join().ok();
+        assert_eq!(state, STATE_DEGRADED, "detail: {detail}");
+        assert!(detail.contains("401"), "{}", detail);
+        assert!(detail.contains("wanted 200"), "the card must say what was expected: {}", detail);
+    }
+
+    /// The other direction, so the fix cannot be satisfied by simply failing everything.
+    #[test]
+    fn a_401_with_no_expectation_is_still_up() {
+        let (port, h) = canned(401, "");
+        let (state, detail, _) = probe_http(&format!("http://127.0.0.1:{port}/"), &[], "", 5.0);
+        h.join().ok();
+        assert_eq!(state, STATE_UP, "the catalog relies on this: {}", detail);
+    }
+
+    #[test]
+    fn a_401_is_up_when_the_expectation_names_it() {
+        let (port, h) = canned(401, "");
+        let (state, detail, _) = probe_http(&format!("http://127.0.0.1:{port}/"), &[200, 401], "", 5.0);
+        h.join().ok();
+        assert_eq!(state, STATE_UP, "detail: {detail}");
+    }
+
+    #[test]
+    fn a_200_inside_a_range_is_up_and_outside_is_degraded() {
+        let (port, h) = canned(200, "hello");
+        let (state, _, _) = probe_http(&format!("http://127.0.0.1:{port}/"), &(200..=299).collect::<Vec<_>>(), "", 5.0);
+        h.join().ok();
+        assert_eq!(state, STATE_UP);
+
+        let (port2, h2) = canned(503, "");
+        let (state2, detail, _) = probe_http(&format!("http://127.0.0.1:{port2}/"), &(200..=299).collect::<Vec<_>>(), "", 5.0);
+        h2.join().ok();
+        assert_eq!(state2, STATE_DEGRADED, "detail: {detail}");
+        assert!(detail.contains("wanted 200-299"), "{}", detail);
+    }
+
+    #[test]
+    fn the_expectation_renders_as_a_range_or_a_list() {
+        assert_eq!(describe_expect(&(200..=299).collect::<Vec<_>>()), "200-299");
+        assert_eq!(describe_expect(&[200, 301, 302]), "200,301,302");
+        assert_eq!(describe_expect(&[401]), "401");
+    }
 
     #[test]
     fn clip_squashes_and_caps() {
