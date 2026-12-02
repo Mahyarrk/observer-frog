@@ -360,6 +360,100 @@ switch says.
 
 ---
 
+## Services the catalog does not have
+
+Two entries at the top of the add list, in their own accent, cover what a catalog cannot: something on
+a port nobody wrote an entry for, and a job that has no port at all. Neither is discoverable. A custom
+check has no default port, and a push monitor has no target to dial.
+
+### A custom HTTP service
+
+Name it anything, give it a port and a path, and you are watching it. The name may repeat a catalog
+name; the port on the card is what tells two of them apart.
+
+The **Must contain** field is optional, and that is the difference from a catalog entry. A shipped
+entry has to prove it is what it claims, or any listener on its default port becomes "Sonarr". Here you
+typed the port after looking at your own machine, so the burden is yours. Leave the field blank and the
+card says **no signature**, so a check that only proves something answered does not pass as verified,
+and the status code becomes the test: `200-299`. Fill it in with a word from the page and the check is
+as strong as a catalog entry.
+
+```toml
+[[service]]
+id = "my-blog"
+name = "My Blog"
+group = "Custom"
+probe = "http"
+target = "http://<host>:8081/status"
+contains = "my blog"
+ports = "8081"
+```
+
+### A push monitor
+
+For a cron job, a systemd timer, or a script on a machine where nothing can be installed. Nothing is
+dialled. Your job calls a URL when it finishes, and a missing call is the failure:
+
+```bash
+curl -fsS -X POST -H "Authorization: Bearer <secret>" \
+  http://<this-machine>:8771/api/beat/my-nightly-backup
+```
+
+The secret is shown **once**, when you add the monitor; only its digest is stored. It goes on the report
+port because a script has no session and must not need one.
+
+Choose how often a beat is expected. A beat older than that interval plus a grace period reads `down`,
+and the card names how long it has been since the last one. This is a stronger check than watching for
+a process, because "the job ran and said so" beats "something with that name exists".
+
+## Pausing alerts
+
+The header carries a **Pause** menu: 15 minutes up to 24 hours, and Resume.
+
+A pause silences messages. It does not stop the probes, because the samples are what prove the machine
+came back. A service that fails during a pause still shows `down` on the card, and if the window closes
+while it is still down you get one message saying so, which is what stops a planned reboot from hiding
+a real outage.
+
+The deadline is stored as an absolute moment, so a restart does not restart the clock, and the card
+carries how long is left rather than disappearing.
+
+## Certificate expiry
+
+An https service's card shows when its certificate runs out: `HTTP 200 · cert expires in 12 days`.
+
+Under 21 days the card turns amber, which is when a renewal is a task rather than an emergency. Under
+seven the wording counts down. A certificate that cannot be read produces `cert unreadable` and leaves
+the service state alone, because a failed handshake must not make a working service look broken.
+
+The check costs one TLS connection per https service per day. A certificate's expiry does not move
+between polls, so re-reading it every thirty seconds would spend a connection on an unchanging fact.
+Uploading a new pair clears the cache immediately, since you just changed the thing being described.
+
+## Status codes
+
+```toml
+expect_status = 200            # this code only
+expect_status = [200, 301]     # these
+expect_status = ["200-299"]    # a range
+```
+
+An `expect_status` that is set **decides**, including against the codes that normally count as
+answering. Asking for 200 and receiving 401 now reads degraded, where it used to read up: the mismatch
+a signature exists to catch was being reported as healthy.
+
+Catalog entries leave it unset on purpose. They prove identity by signature, so the code adds nothing,
+and two of them answer 401 unauthenticated.
+
+## When a machine goes quiet
+
+A machine that stops reporting has its services marked `unavailable`, never `down`, and the card says
+how long since it was last heard from. Silence is not the same as failure: a laptop whose wifi dropped
+has not had eleven services crash.
+
+The alert names what is missing rather than pretending nothing happened: `mac-box stopped reporting · 14
+services unknown`.
+
 ## Push on a phone
 
 The dashboard is a web app: a manifest, a service worker and every icon a Home Screen asks for. It
@@ -833,7 +927,7 @@ logging. Any future channel that puts a secret in a URL must do the same.
 ## Testing
 
 ```bash
-cd rust && cargo test        # 223 tests
+cd rust && cargo test        # 235 tests
 ```
 
 Every rule in the invariants table has a test named after it. One test does not check behaviour at all:
@@ -884,8 +978,9 @@ Shipped so far:
 | 0.6.6 | Install writes a default config on a clean machine; bind is a three-way choice |
 | 0.7.0 | Delivery off the poll thread; alerts name devices; web push on both phone platforms; Backup |
 | 0.7.1 | A device name set in Settings now persists, including for the head's own machine |
+| 0.7.5 | Custom HTTP services and push monitors; pause windows; re-alerting; certificate expiry; status codes as a list |
 
-**0.7.1 is the current release.** 223 tests, one source tree, macOS and two Linux distributions, two
+**0.7.5 is the current release.** 235 tests, one source tree, macOS and two Linux distributions, two
 published binaries.
 
 Next is 0.7.5: services the catalog cannot cover, watched by an operator-supplied name and port, plus a
