@@ -2805,7 +2805,7 @@
       const API_BASE = (window.location.pathname.replace(/\/$/, '') || '');
       // Bump on every shell change. Declared before first use: a `const` referenced above its
       // declaration throws a TDZ error and takes the whole script down (it did).
-      const BUILD = 'of-100';
+      const BUILD = 'of-101';
       // Show the address actually in use, not a baked-in host.
       (function () {
         const el = document.getElementById('brand-url');
@@ -3271,81 +3271,83 @@
       //   * an hour with no samples is a GAP, never a zero — a machine switched off for a day must
       //     not render as perfect uptime, and an absent latency must not render as 0 ms;
       //   * degraded is its own colour, so a week of slow answers cannot hide inside a green line.
-      function renderSeriesChart(series, hours) {
+      // The plot spans the history that exists, rather than a fixed 30-day grid.
+      //
+      // One column per hour over 720 hours is 0.44 px wide, which drew a grey texture instead of a
+      // chart, and because only the recent hours have rows every bar sat past the right edge of the
+      // viewBox, so the plot appeared as a block on the right with an empty left half.
+      function renderSeriesChart(series) {
         if (!series || !Array.isArray(series.points) || series.points.length === 0) {
           return '<p class="chart-empty">No history for this service yet. It appears here once the hour rolls over.</p>';
         }
         const W = 320, H = 54, PAD = 2;
-        const n = Math.max(1, hours || series.points.length);
-        // Never clamp this to a whole pixel: over 720 hours the slot is 0.44px, and forcing it to 1
-        // put every bar past the right edge of the viewBox, so a 30-day chart drew nothing at all.
-        const bw = (W - PAD * 2) / n;
+        const pts = series.points.slice().sort((a, b) => a.hour_ts - b.hour_ts);
+        const firstHour = pts[0].hour_ts;
+        const spanHours = Math.max(1, (pts[pts.length - 1].hour_ts - firstHour) / 3600 + 1);
 
-        // Buckets keyed by hour, so a missing hour leaves a hole rather than shifting the rest.
-        const byHour = new Map();
-        for (const p of series.points) byHour.set(p.hour_ts, p);
-        const lastHour = Math.max.apply(null, series.points.map((p) => p.hour_ts));
-        const firstHour = lastHour - (n - 1) * 3600;
+        // One column per hour until a column would be thinner than a couple of pixels, then merge.
+        const COLS = Math.max(1, Math.min(Math.round(spanHours), 120));
+        const perCol = spanHours / COLS;
+        const step = (W - PAD * 2) / COLS;
+
+        const cols = [];
+        for (let i = 0; i < COLS; i++) cols.push({ up: 0, deg: 0, down: 0, lat: 0, latN: 0 });
+
+        for (const p of pts) {
+          let c = Math.floor((p.hour_ts - firstHour) / 3600 / perCol);
+          if (c < 0) c = 0;
+          if (c >= COLS) c = COLS - 1;
+          const b = cols[c];
+          b.up += p.up || 0;
+          b.deg += p.deg || 0;
+          b.down += p.down || 0;
+          if (typeof p.latency_ms === 'number') { b.lat += p.latency_ms; b.latN += 1; }
+        }
 
         let maxLat = 0;
-        for (const p of series.points) {
-          if (typeof p.latency_ms === 'number' && p.latency_ms > maxLat) maxLat = p.latency_ms;
-        }
+        for (const b of cols) if (b.latN) maxLat = Math.max(maxLat, b.lat / b.latN);
 
         const bars = [];
-        for (let i = 0; i < n; i++) {
-          const p = byHour.get(firstHour + i * 3600);
-          if (!p) continue; // the gap stays empty: nothing is drawn, which is the point
-          const total = (p.up || 0) + (p.deg || 0) + (p.down || 0);
-          if (total <= 0) continue;
-          const x = PAD + i * bw;
-          // Stacked, down at the bottom so a red sliver is visible against the baseline.
-          let y = H;
-          const seg = (count, cls) => {
-            if (!count) return;
-            const h = Math.max(1, (count / total) * H);
-            y -= h;
-            bars.push('<rect class="' + cls + '" x="' + x.toFixed(1) + '" y="' + y.toFixed(1) +
-                      '" width="' + bw.toFixed(1) + '" height="' + h.toFixed(1) + '"/>');
-          };
-          seg(p.down || 0, 'ch-down');
-          seg(p.deg || 0, 'ch-deg');
-          seg(p.up || 0, 'ch-up');
-        }
-
-        // A polyline through every latency point would draw straight across a gap and across the
-        // null-latency hours of an outage, claiming measurements nobody took. Segments break on
-        // either: a jump in the hour or an absent sample. Math.abs because the order the caller
-        // listed the hours in must not matter.
         const segs = [];
         let cur = [];
-        let prevHour = null;
-        for (const p of series.points) {
-          const jumped = prevHour !== null && Math.abs(p.hour_ts - prevHour) > 3600;
-          const noSample = typeof p.latency_ms !== 'number';
-          if (jumped || noSample) {
+        for (let i = 0; i < COLS; i++) {
+          const b = cols[i];
+          const total = b.up + b.deg + b.down;
+          const x = PAD + i * step;
+          if (total > 0) {
+            // Stacked, down at the bottom so a red sliver is visible against the baseline.
+            let y = H;
+            const seg = (count, cls) => {
+              if (!count) return;
+              const h = Math.max(1, (count / total) * H);
+              y -= h;
+              bars.push('<rect class="' + cls + '" x="' + x.toFixed(2) + '" y="' + y.toFixed(2) +
+                        '" width="' + step.toFixed(2) + '" height="' + h.toFixed(2) + '"/>');
+            };
+            seg(b.down, 'ch-down');
+            seg(b.deg, 'ch-deg');
+            seg(b.up, 'ch-up');
+          }
+          // The line breaks on a column with no sample rather than bridging the gap.
+          if (b.latN && maxLat > 0) {
+            const ms = b.lat / b.latN;
+            const cx = (x + step / 2).toFixed(2);
+            const ly = (H - (ms / maxLat) * (H - 6) - 3).toFixed(2);
+            cur.push(cx + ',' + ly);
+          } else if (cur.length) {
             if (cur.length > 1) segs.push(cur.join(' '));
             cur = [];
           }
-          if (!noSample && maxLat > 0) {
-            const idx = (p.hour_ts - firstHour) / 3600;
-            if (idx >= 0 && idx < n) {
-              const x = PAD + idx * bw + bw / 2;
-              const ly = H - (p.latency_ms / maxLat) * (H - 6) - 3;
-              cur.push(x.toFixed(1) + ',' + ly.toFixed(1));
-            } else {
-              if (cur.length > 1) segs.push(cur.join(' '));
-              cur = [];
-            }
-          }
-          prevHour = p.hour_ts;
         }
         if (cur.length > 1) segs.push(cur.join(' '));
+        const lines = segs.map((p) => '<polyline class="ch-lat" points="' + p + '"/>').join('');
 
-        const lines = segs.map((pts) => '<polyline class="ch-lat" points="' + pts + '"/>').join('');
+        const label = spanHours >= 48
+          ? Math.round(spanHours / 24) + ' days'
+          : Math.round(spanHours) + ' hours';
         return '<div class="chart-wrap">' +
           '<svg class="chart" viewBox="0 0 ' + W + ' ' + H + '" preserveAspectRatio="none" role="img" ' +
-          'aria-label="Uptime and latency over the last ' + n + ' hours">' +
+          'aria-label="Uptime and latency over the last ' + label + '">' +
           bars.join('') + lines +
           '</svg>' +
           '<div class="chart-key">' +
@@ -3458,7 +3460,17 @@
       // Hourly series per service, keyed by id. Fetched separately from the snapshot so a slow or
       // absent answer degrades to "no chart" rather than breaking the dashboard.
       let seriesById = new Map();
-      let seriesHours = 720;
+
+      // The dashboard is rebuilt from markup on every poll, so an open chart has to be remembered
+      // outside the DOM or it snaps shut on the next refresh. `toggle` does not bubble, so the
+      // listener is registered for capture, which does descend to the element that fired it.
+      const openCharts = new Set();
+      document.addEventListener('toggle', (e) => {
+        const d = e.target;
+        if (!d || !d.classList || !d.classList.contains('card-chart')) return;
+        if (d.open) openCharts.add(d.dataset.service);
+        else openCharts.delete(d.dataset.service);
+      }, true);
 
       async function loadSeries() {
         try {
@@ -3468,9 +3480,15 @@
           const d = await r.json();
           if (!d || !Array.isArray(d.series && d.series.services)) return;
           const next = new Map();
-          for (const s of d.series.services) next.set(s.service_id, s);
+          for (const s of d.series.services) {
+            // The span actually present, which is what the chart draws and the label reports.
+            const pts = Array.isArray(s.points) ? s.points.slice().sort((a, b) => a.hour_ts - b.hour_ts) : [];
+            s.span_hours = pts.length
+              ? Math.max(1, (pts[pts.length - 1].hour_ts - pts[0].hour_ts) / 3600 + 1)
+              : 0;
+            next.set(s.service_id, s);
+          }
           seriesById = next;
-          seriesHours = d.series.hours || 720;
         } catch (_) { /* no chart is a legitimate state */ }
       }
 
@@ -3640,15 +3658,19 @@
             let chartHtml = '';
             const svcSeries = seriesById.get(svc.id);
             if (svcSeries) {
+              const span = svcSeries.span_hours || 0;
+              const spanLabel = span >= 48
+                ? Math.round(span / 24) + ' days'
+                : Math.round(span) + ' hours';
               chartHtml = `
-                <details class="card-chart">
+                <details class="card-chart" data-service="${escapeHtml(svc.id)}"${openCharts.has(svc.id) ? ' open' : ''}>
                   <summary>
                     <span class="caret">
                       <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"></polyline></svg>
                     </span>
-                    Last ${seriesHours >= 48 ? Math.round(seriesHours / 24) + ' days' : seriesHours + ' hours'}
+                    Last ${spanLabel}
                   </summary>
-                  ${renderSeriesChart(svcSeries, seriesHours)}
+                  ${renderSeriesChart(svcSeries)}
                 </details>`;
             }
 
