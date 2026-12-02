@@ -3492,7 +3492,10 @@
 
       async function loadSeries() {
         try {
-          const q = endpointFor('/api/history') + (endpointFor('/api/history').includes('?') ? '&' : '?') + 'days=30&series=1';
+          // Ask for the window the chart actually draws (CHART_DAYS, held to a fixed seven) so the
+          // payload and the label cannot drift apart again.
+          const q = endpointFor('/api/history') + (endpointFor('/api/history').includes('?') ? '&' : '?') +
+            'days=' + CHART_DAYS + '&series=1';
           const r = await fetch(q, { cache: 'no-store' });
           if (!r.ok) return;
           const d = await r.json();
