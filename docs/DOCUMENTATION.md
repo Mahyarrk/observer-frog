@@ -927,7 +927,7 @@ logging. Any future channel that puts a secret in a URL must do the same.
 ## Testing
 
 ```bash
-cd rust && cargo test        # 235 tests
+cd rust && cargo test        # 238 tests
 ```
 
 Every rule in the invariants table has a test named after it. One test does not check behaviour at all:
@@ -979,8 +979,9 @@ Shipped so far:
 | 0.7.0 | Delivery off the poll thread; alerts name devices; web push on both phone platforms; Backup |
 | 0.7.1 | A device name set in Settings now persists, including for the head's own machine |
 | 0.7.5 | Custom HTTP services and push monitors; pause windows; re-alerting; certificate expiry; status codes as a list |
+| 0.7.6 | Burst alerts name the device and the time; the chart refetches when the node changes |
 
-**0.7.5 is the current release.** 235 tests, one source tree, macOS and two Linux distributions, two
+**0.7.6 is the current release.** 238 tests, one source tree, macOS and two Linux distributions, two
 published binaries.
 
 Next is 0.7.5: services the catalog cannot cover, watched by an operator-supplied name and port, plus a
