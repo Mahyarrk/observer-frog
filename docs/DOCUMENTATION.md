@@ -1042,8 +1042,9 @@ Shipped so far:
 | 0.7.5 | Custom HTTP services and push monitors; pause windows; re-alerting; certificate expiry; status codes as a list |
 | 0.7.6 | Burst alerts name the device and the time; the chart refetches when the node changes |
 | 0.7.7 | Catalog ports match each project's own default; uninstall removes what it installed |
+| 0.7.8 | A fixed 7-day chart with grey for missing hours; silence alerts name the device and time |
 
-**0.7.7 is the current release.** 241 tests, one source tree, macOS and two Linux distributions, two
+**0.7.8 is the current release.** 241 tests, one source tree, macOS and two Linux distributions, two
 published binaries.
 
 Next is 0.8.0, which adds Windows, gated on a machine existing to test against, because Task Scheduler

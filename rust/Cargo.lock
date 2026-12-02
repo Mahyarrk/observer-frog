@@ -870,7 +870,7 @@ dependencies = [
 
 [[package]]
 name = "observer-frog"
-version = "0.7.7"
+version = "0.7.8"
 dependencies = [
  "aes-gcm",
  "base64 0.22.1",
