@@ -661,6 +661,46 @@ pub fn ignored_ids(path: &Path, node_id: &str) -> rusqlite::Result<Vec<String>> 
     rows.collect()
 }
 
+/// A cached certificate expiry, so the handshake happens once a day and not once a poll.
+///
+/// Value is `days_left|checked_at`, one row per service. The cache is what makes this feature
+/// affordable: a certificate's expiry does not move between polls, so re-reading it every thirty
+/// seconds would be a TLS connection spent on an unchanging fact.
+pub fn set_cert_days(db_path: &Path, service_id: &str, days: i64) {
+    if let Ok(conn) = connect(db_path) {
+        let _ = conn.execute(
+            "INSERT INTO settings (key, value) VALUES (?1, ?2) \
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            (format!("cert:{service_id}"), format!("{days}|{}", now())),
+        );
+    }
+}
+
+/// The cached days-left, or `None` when it has never been read or the reading is stale.
+pub fn cert_days(db_path: &Path, service_id: &str, max_age_s: i64) -> Option<i64> {
+    let conn = connect(db_path).ok()?;
+    let v: String = conn
+        .query_row(
+            "SELECT value FROM settings WHERE key = ?1",
+            (format!("cert:{service_id}"),),
+            |r| r.get(0),
+        )
+        .ok()?;
+    let (days, at) = v.split_once('|')?;
+    if now() - at.parse::<i64>().ok()? > max_age_s {
+        return None;
+    }
+    days.parse::<i64>().ok()
+}
+
+/// Drop a cached expiry, so an uploaded certificate is re-read on the next wave rather than a day
+/// later. The operator just changed the thing the cache describes.
+pub fn forget_cert_days(db_path: &Path) {
+    if let Ok(conn) = connect(db_path) {
+        let _ = conn.execute("DELETE FROM settings WHERE key LIKE 'cert:%'", []);
+    }
+}
+
 /// Services currently recorded as down, with the detail to repeat.
 pub fn down_services(db_path: &Path) -> rusqlite::Result<Vec<(String, String)>> {
     let conn = connect(db_path)?;

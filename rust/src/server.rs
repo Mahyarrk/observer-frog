@@ -1589,11 +1589,16 @@ fn route(
                         "tls_key": key_path.display().to_string(),
                     });
                     match crate::settings::apply(&path, &changes) {
-                        Ok(_) => (200, json_ct, json_bytes(&json!({
-                            "ok": true,
-                            "detail": "certificate accepted and stored. Restart this machine's service to use it.",
-                            "restart_required": true,
-                        })), false),
+                        Ok(_) => {
+                            // The operator just changed the certificate the expiry cache describes, so
+                            // a date up to a day old would look like a bug. Re-read on the next wave.
+                            db::forget_cert_days(&app.cfg.db_path);
+                            (200, json_ct, json_bytes(&json!({
+                                "ok": true,
+                                "detail": "certificate accepted and stored. Restart this machine's service to use it.",
+                                "restart_required": true,
+                            })), false)
+                        }
                         Err(e) => (500, json_ct, json_bytes(&json!({"ok": false, "error": e})), false),
                     }
                 }
