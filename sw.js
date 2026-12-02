@@ -7,7 +7,7 @@
 // cache-free: a push often arrives when the app has not been opened in days, so the shell cache may
 // be empty or stale, and neither handler needs a page to work. The cache name is bumped so an
 // installed device actually activates this worker.
-const CACHE_NAME = 'observer-frog-shell-v97';
+const CACHE_NAME = 'observer-frog-shell-v98';
 const SHELL = ['./', './index.html'];
 
 self.addEventListener('install', (event) => {

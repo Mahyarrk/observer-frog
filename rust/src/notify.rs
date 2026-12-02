@@ -327,12 +327,46 @@ impl Digest {
         let outages: Vec<&Event> = items.iter().filter(|e| e.priority >= PRIORITY_OUTAGE).collect();
         let recoveries = items.len() - outages.len();
         if outages.is_empty() {
-            // One service coming back is named; several is a count, because a list of names does not
-            // survive a phone screen and the dashboard is one tap away.
+            // A single recovery is named, several are counted, and either way the machine and the
+            // time survive: a message that says only "3 services recovered" cannot be acted on.
+            let one = items.len() == 1;
+            let stamp = items
+                .iter()
+                .filter_map(|e| e.message.lines().find_map(|l| l.strip_prefix("🕒 ")))
+                .next()
+                .unwrap_or("")
+                .to_string();
+            let mut message = String::new();
+            if one {
+                message = items[0].message.clone();
+            } else {
+                let mut devices: Vec<String> = Vec::new();
+                for e in &items {
+                    if let Some(d) = e
+                        .message
+                        .lines()
+                        .find_map(|l| l.strip_prefix("🖥  ").or_else(|| l.strip_prefix("🖥 ")))
+                    {
+                        if !devices.iter().any(|x| x == d) {
+                            devices.push(d.to_string());
+                        }
+                    }
+                }
+                for d in &devices {
+                    message.push_str(&format!("🖥  {}\n", d));
+                }
+                if !stamp.is_empty() {
+                    message.push_str(&format!("🕒 {}", stamp));
+                }
+            }
             return vec![Event {
-                title: format!("{} services recovered", recoveries),
+                title: if one {
+                    items[0].title.clone()
+                } else {
+                    format!("🟢 {} services recovered", recoveries)
+                },
                 head: String::new(),
-                message: String::new(),
+                message,
                 priority: PRIORITY_RECOVERY,
                 tags: vec!["white_check_mark".into()],
                 click: String::new(),
@@ -340,20 +374,64 @@ impl Digest {
         }
         // Same rule on the way down: one outage carries its name, several carry the number only. That
         // is also what makes the 220-character truncation unnecessary — there are no names to cut.
+        // A burst is one message, but it still has to say which machine and when. Those two facts
+        // live in each event's message already (the `🖥` and `🕒` lines), so the burst keeps the
+        // events it collapsed rather than flattening them into names.
+        let stamp = outages
+            .iter()
+            .filter_map(|e| e.message.lines().find_map(|l| l.strip_prefix("🕒 ")))
+            .next()
+            .unwrap_or("")
+            .to_string();
+
         let title = if outages.len() == 1 {
             outages[0].title.clone()
         } else {
-            format!("{} services down", outages.len())
+            format!("🔴 {} services down", outages.len())
         };
+
         let mut message = String::new();
         if outages.len() == 1 {
             message.push_str(&outages[0].message);
+        } else {
+            // Group by machine, so three outages on one box read as one line rather than three. The
+            // device is the first `🖥` line in each event's message, which is where the per-service
+            // rendering put it.
+            let mut by_device: Vec<(String, Vec<String>)> = Vec::new();
+            for e in &outages {
+                let device = e
+                    .message
+                    .lines()
+                    .find_map(|l| l.strip_prefix("🖥  ").or_else(|| l.strip_prefix("🖥 ")))
+                    .unwrap_or("")
+                    .to_string();
+                // The service name is the title minus the leading marker and " is down".
+                let name = e
+                    .title
+                    .trim_start_matches("🔴 ")
+                    .trim_end_matches(" is down")
+                    .to_string();
+                match by_device.iter_mut().find(|(d, _)| *d == device) {
+                    Some((_, names)) => names.push(name),
+                    None => by_device.push((device, vec![name])),
+                }
+            }
+            for (device, names) in &by_device {
+                if device.is_empty() {
+                    message.push_str(&format!("• {}\n", names.join(", ")));
+                } else {
+                    message.push_str(&format!("🖥  {}\n   {}\n", device, names.join(", ")));
+                }
+            }
+            if !stamp.is_empty() {
+                message.push_str(&format!("🕒 {}", stamp));
+            }
         }
         if recoveries > 0 {
             if !message.is_empty() {
-                message.push_str("\n\n");
+                message.push('\n');
             }
-            message.push_str(&format!("{recoveries} recovered"));
+            message.push_str(&format!("🟢 {} recovered", recoveries));
         }
         vec![Event {
             title,
@@ -1159,7 +1237,7 @@ mod tests {
         }
         let out = d.drain();
         assert_eq!(out.len(), 1, "a burst is one message");
-        assert_eq!(out[0].title, "15 services down", "the count must be the real count");
+        assert_eq!(out[0].title, "🔴 15 services down", "the count must be the real count");
         assert!(d.pending.is_empty(), "nothing may be left behind");
     }
 
@@ -1180,27 +1258,53 @@ mod tests {
         assert_eq!(out[0].title, "vaultwarden is down");
     }
 
-    /// Several outages carry no names at all, which is what removes the old 220-character cut.
+    /// A burst says which machine and when, and groups by machine.
+    ///
+    /// This is the shape the per-service rendering already produced (`🖥` device, `🕒` time) and that
+    /// the first burst rewrite threw away, leaving "3 services down" with nothing to act on.
+
     #[test]
-    fn a_multi_outage_names_nobody() {
+    fn a_multi_outage_names_the_device_and_the_time() {
         let mut d = Digest::new();
-        for name in ["a-very-long-service-name-one", "a-very-long-service-name-two"] {
+        for (svc, device) in [("nginx", "Workshop"), ("nginx-ssl", "Workshop"), ("syncthing", "Laptop")] {
             d.add(Event {
-                title: format!("{name} is down"),
+                title: format!("🔴 {svc} is down"),
                 head: String::new(),
-                message: "down".into(),
+                message: format!("connection refused\n🖥  {device}\n🕒 03:14"),
                 priority: PRIORITY_OUTAGE,
                 tags: vec![],
                 click: String::new(),
             });
         }
         let out = d.drain();
-        assert_eq!(out[0].title, "2 services down");
-        assert!(
-            !out[0].message.contains("service-name"),
-            "names must not appear in a multi-outage message: {:?}",
-            out[0].message
-        );
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].title, "🔴 3 services down");
+        let m = &out[0].message;
+        assert!(m.contains("🖥  Workshop"), "the machine must be named: {m:?}");
+        assert!(m.contains("🖥  Laptop"), "every machine must appear: {m:?}");
+        assert!(m.contains("🕒 03:14"), "when it happened must survive: {m:?}");
+        // Grouped, not one line per service.
+        assert!(m.contains("nginx, nginx-ssl"), "same machine groups: {m:?}");
+    }
+
+    /// A burst of recoveries keeps the same facts.
+    #[test]
+    fn a_multi_recovery_names_the_device_and_the_time() {
+        let mut d = Digest::new();
+        for (svc, device) in [("a", "Workshop"), ("b", "Laptop")] {
+            d.add(Event {
+                title: format!("🟢 {svc} recovered"),
+                head: String::new(),
+                message: format!("healthy\n🖥  {device}\n🕒 04:02"),
+                priority: PRIORITY_RECOVERY,
+                tags: vec![],
+                click: String::new(),
+            });
+        }
+        let out = d.drain();
+        assert_eq!(out[0].title, "🟢 2 services recovered");
+        assert!(out[0].message.contains("🖥  Workshop"), "{:?}", out[0].message);
+        assert!(out[0].message.contains("🕒 04:02"), "{:?}", out[0].message);
     }
 
     fn change(id: &str, from: &str, to: &str) -> Change {
