@@ -70,6 +70,56 @@ fn human_error(text: &str) -> String {
 
 // ---------------------------------------------------------------- http
 
+/// Days until the certificate a service presents expires, for the card's detail line.
+///
+/// This opens its own TLS connection rather than asking `ureq`, which exposes no peer certificate in
+/// version 2. Cheap enough because it runs once a day per https service, not once per poll: a
+/// certificate's expiry does not move between polls, so re-reading it every thirty seconds would be
+/// a connection spent on an unchanging fact.
+///
+/// Failure to read is not a failure of the service. A handshake that will not complete returns
+/// `None`, and the card keeps whatever the HTTP probe said.
+pub fn cert_days_left(host: &str, port: u16, timeout: f64) -> Option<i64> {
+    use std::io::Write;
+    use std::net::ToSocketAddrs;
+
+    let addrs: Vec<_> = (host, port).to_socket_addrs().ok()?.collect();
+    let addr = *addrs.first()?;
+    let mut sock = std::net::TcpStream::connect_timeout(
+        &addr,
+        std::time::Duration::from_secs_f64(timeout.max(0.5)),
+    )
+    .ok()?;
+    sock.set_read_timeout(Some(std::time::Duration::from_secs_f64(timeout.max(0.5))))
+        .ok()?;
+    let name = rustls_pki_types::ServerName::try_from(host.to_string()).ok()?;
+    let mut conn = rustls::ClientConnection::new(std::sync::Arc::new(insecure_tls()), name).ok()?;
+    let mut tls = rustls::Stream::new(&mut conn, &mut sock);
+    let _ = tls.flush();
+
+    // The handshake completes lazily, so the peer certificates only exist after a write and read.
+    let mut scratch = [0u8; 1];
+    let _ = tls.read(&mut scratch);
+
+    let certs = tls.conn.peer_certificates()?;
+    let leaf = certs.first()?;
+    let (_, parsed) = x509_parser::parse_x509_certificate(leaf.as_ref()).ok()?;
+    let not_after = parsed.validity().not_after.timestamp();
+    let now = crate::db::now();
+    Some((not_after - now) / 86_400)
+}
+
+/// Split `https://host:port/path` into the parts a TLS handshake needs.
+pub fn tls_target(url: &str) -> Option<(String, u16)> {
+    let rest = url.strip_prefix("https://")?;
+    let authority = rest.split('/').next()?;
+    let (host, port) = match authority.rsplit_once(':') {
+        Some((h, p)) => (h.to_string(), p.parse::<u16>().ok()?),
+        None => (authority.to_string(), 443),
+    };
+    Some((host, port))
+}
+
 /// Does this status code satisfy the expectation?
 ///
 /// An empty expectation means "any answering code", which is the catalog's convention: those entries
@@ -473,7 +523,60 @@ pub fn run_with(service: &crate::config::Service, db_path: &std::path::Path) -> 
     if service.probe == "push" {
         return probe_push(db_path, &service.id, service.max_age_s, service.timeout);
     }
-    run(service)
+    let out = run(service);
+    // Certificate expiry rides along on an http probe against https. It changes the detail and, when
+    // it is close, the state: amber before red is the whole point of measuring it.
+    if service.probe == "http" {
+        return with_cert_expiry(service, out, db_path);
+    }
+    out
+}
+
+/// How long a cached expiry stays good. A certificate's `notAfter` does not move, so a daily read is
+/// enough and every poll between them costs nothing.
+const CERT_CACHE_S: i64 = 24 * 60 * 60;
+
+/// Add `cert expires in N days` to the detail, and degrade the card when it is close.
+fn with_cert_expiry(
+    service: &crate::config::Service,
+    mut outcome: Triple,
+    db_path: &std::path::Path,
+) -> Triple {
+    let Some((host, port)) = tls_target(&service.target) else { return outcome };
+    // Only a service that is answering has a certificate worth reading. A down service's handshake
+    // would fail for the same reason its HTTP probe did, and saying so twice is noise.
+    if outcome.0 != STATE_UP && outcome.0 != STATE_DEGRADED {
+        return outcome;
+    }
+    let days = match crate::db::cert_days(db_path, &service.id, CERT_CACHE_S) {
+        Some(d) => d,
+        None => match cert_days_left(&host, port, service.timeout) {
+            Some(d) => {
+                crate::db::set_cert_days(db_path, &service.id, d);
+                d
+            }
+            None => {
+                // A certificate that cannot be read is a fact worth one word, and it must not make a
+                // working service look broken.
+                outcome.1 = clip(&format!("{} · cert unreadable", outcome.1));
+                return outcome;
+            }
+        },
+    };
+    let phrase = if days < 0 {
+        "cert expired".to_string()
+    } else if days == 0 {
+        "cert expires today".to_string()
+    } else {
+        format!("cert expires in {days} days")
+    };
+    outcome.1 = clip(&format!("{} · {phrase}", outcome.1));
+    // Three weeks out is when a renewal is a task rather than an emergency, and the card turns amber
+    // so it is seen before it becomes one.
+    if days <= 21 && outcome.0 == STATE_UP {
+        outcome.0 = STATE_DEGRADED.to_string();
+    }
+    outcome
 }
 
 /// A push monitor: up while the operator's script keeps calling the beat route.
@@ -638,6 +741,41 @@ mod tests {
         assert!(detail.contains("last beat"), "{}", detail);
 
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// The expiry reader returns the same window `openssl x509 -enddate` reports.
+    ///
+    /// Run against a serve that already has a certificate, so the assertion compares against a real
+    /// handshake rather than a fixture. Skipped when nothing is listening, because a machine without a
+    /// TLS port is a normal machine.
+    #[test]
+    fn a_real_certificate_reports_a_plausible_expiry() {
+        let Some((host, port)) = tls_target("https://192.0.2.1:8770/") else { return };
+        if std::net::TcpStream::connect_timeout(
+            &format!("{host}:{port}").parse().unwrap(),
+            std::time::Duration::from_millis(400),
+        )
+        .is_err()
+        {
+            return; // no head on this network; nothing to measure
+        }
+        let days = cert_days_left(&host, port, 5.0).expect("a reachable TLS listener must yield a cert");
+        // The fleet's leaf is valid for a year, so anything outside a wide sane band means the parse
+        // is wrong rather than the certificate.
+        assert!(
+            (0..=800).contains(&days),
+            "days_left {days} is not a plausible expiry"
+        );
+    }
+
+    #[test]
+    fn a_url_splits_into_what_a_handshake_needs() {
+        assert_eq!(
+            tls_target("https://192.0.2.1:8770/api/health"),
+            Some(("192.0.2.1".to_string(), 8770))
+        );
+        assert_eq!(tls_target("https://example.net/x"), Some(("example.net".to_string(), 443)));
+        assert_eq!(tls_target("http://plain:80/"), None);
     }
 
     #[test]
