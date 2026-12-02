@@ -59,6 +59,13 @@ pub fn build(cfg: &Config, poller_ref: Arc<Mutex<Option<Arc<poller::Poller>>>>) 
     app
 }
 
+/// How long a service stays down before it says so again.
+///
+/// Six hours: long enough that a definite outage is not a nuisance, short enough that an outage which
+/// began overnight is on screen before the day starts. Measured from the last message sent, not from
+/// the transition, so a restart mid-outage does not produce a burst of repeats at once.
+pub const RE_ALERT_AFTER_S: i64 = 6 * 3600;
+
 pub fn run(cfg: Config, config_path: Option<PathBuf>, tls: Option<(PathBuf, PathBuf)>) -> i32 {
     // No discovery here. Discovery is an action the operator takes — `discover`, or the Scan button
     // in Settings — never something a node does to itself on the way up. A monitored service is a
@@ -204,11 +211,15 @@ pub fn run(cfg: Config, config_path: Option<PathBuf>, tls: Option<(PathBuf, Path
                         app.waves.fetch_add(1, Ordering::Relaxed);
                         *app.last_wave_error.lock().unwrap() = None;
                         app.set_snapshot(rows.clone(), ts);
-                        if !changes.is_empty() {
-                            if let Some(n) = app.notifier.lock().unwrap().as_mut() {
+                        if let Some(n) = app.notifier.lock().unwrap().as_mut() {
+                            if !changes.is_empty() {
                                 n.submit(&changes);
-                                n.flush(None);
                             }
+                            // A service that has been down for hours has said nothing since its
+                            // first message. This is where it says so again, on the same wave, so the
+                            // pause filter and the rate ceiling apply to repeats as well.
+                            n.due_repeats(RE_ALERT_AFTER_S);
+                            n.flush(None);
                         }
                         // One binary, both roles: this same wave is what gets reported. A separate
                         // reporter thread would probe every service a second time for nothing.
