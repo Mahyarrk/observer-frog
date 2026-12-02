@@ -482,6 +482,153 @@ pub fn apply(path: &Path, changes: &serde_json::Value) -> Result<Vec<String>, St
 ///
 /// The id is checked against the file first, because two blocks with one id make the whole config
 /// fail to parse — and that failure would take the dashboard down on the next reload, not here.
+/// A service the operator described themselves, rather than one the catalog ships.
+///
+/// Two rules differ from `add_service`, and both are deliberate:
+///
+/// * **No name uniqueness.** A catalog entry is a claim about a known product, and two cards reading
+///   "Sonarr" are indistinguishable. A custom entry is the operator's own thing; if they call two of
+///   them "My Blog" that is their business, and the port on the card tells them apart.
+/// * **No signature required.** `catalog::parse` refuses an unsigned `http` entry because a shipped
+///   entry claiming a default port must prove identity. Here there is no default port: the operator
+///   typed the port after looking at their own machine. The burden of it being the right service is
+///   theirs, and the card says `no signature` so the weaker check is visible rather than implied.
+///
+/// A custom http entry with no signature is given `expect_status = "200-299"`, because with nothing
+/// else to go on the status code is the only evidence that this is a monitor and not a port sweep.
+pub fn add_custom_service(
+    path: &Path,
+    name: &str,
+    port: u16,
+    path_part: &str,
+    contains: &str,
+) -> Result<String, String> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err("a custom service needs a name".into());
+    }
+    if port == 0 {
+        return Err("a custom service needs a port".into());
+    }
+    let path_part = {
+        let p = path_part.trim();
+        if p.is_empty() {
+            "/".to_string()
+        } else if p.starts_with('/') {
+            p.to_string()
+        } else {
+            format!("/{p}")
+        }
+    };
+    let contains = contains.trim();
+
+    let text = std::fs::read_to_string(path).unwrap_or_default();
+    // The id is derived, then suffixed until unique. `service_ids_in` is the same walk the catalog
+    // path uses, so a custom id can never collide with a shipped one.
+    let base = slug(name);
+    let existing = service_ids_in(&text);
+    let mut id = base.clone();
+    let mut n = 2;
+    while existing.iter().any(|x| x == &id) {
+        id = format!("{base}-{n}");
+        n += 1;
+    }
+
+    let mut block = vec![
+        "[[service]]".to_string(),
+        format!("id = \"{id}\""),
+        format!("name = \"{}\"", name.replace('"', "")),
+        "group = \"Custom\"".to_string(),
+        "probe = \"http\"".to_string(),
+        format!("target = \"http://{{host}}:{port}{path_part}\""),
+        format!("ports = \"{port}\""),
+    ];
+    if contains.is_empty() {
+        // Nothing to verify against, so the status code becomes the check.
+        block.push("expect_status = \"200-299\"".to_string());
+    } else {
+        block.push(format!("contains = \"{}\"", contains.replace('"', "")));
+    }
+    let block = block.join("\n");
+
+    let mut out = text.clone();
+    if !out.is_empty() && !out.ends_with('\n') {
+        out.push('\n');
+    }
+    out.push('\n');
+    out.push_str(block.trim_end());
+    out.push('\n');
+    write(path, &out)?;
+    Ok(id)
+}
+
+/// A push monitor: the operator's script calls a URL, and the absence of that call is the failure.
+///
+/// This is the inverse of every other probe. Nothing is dialled; the beat is the evidence. It is the
+/// only way to watch a cron job, a systemd timer or a script on a machine where nothing can be
+/// installed, and it is a stronger signal than `process` because "the job ran and said so" beats "a
+/// process exists".
+pub fn add_push_service(
+    path: &Path,
+    name: &str,
+    interval_s: i64,
+    grace_s: i64,
+) -> Result<String, String> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err("a push monitor needs a name".into());
+    }
+    if !(60..=604_800).contains(&interval_s) {
+        return Err("the beat interval must be between 1 minute and 7 days".into());
+    }
+    let text = std::fs::read_to_string(path).unwrap_or_default();
+    let base = slug(name);
+    let existing = service_ids_in(&text);
+    let mut id = base.clone();
+    let mut n = 2;
+    while existing.iter().any(|x| x == &id) {
+        id = format!("{base}-{n}");
+        n += 1;
+    }
+    let block = [
+        "[[service]]".to_string(),
+        format!("id = \"{id}\""),
+        format!("name = \"{}\"", name.replace('"', "")),
+        "group = \"Custom\"".to_string(),
+        "probe = \"push\"".to_string(),
+        format!("max_age_s = {interval_s}"),
+        format!("timeout = {}", grace_s.max(0) as f64),
+    ]
+    .join("\n");
+
+    let mut out = text.clone();
+    if !out.is_empty() && !out.ends_with('\n') {
+        out.push('\n');
+    }
+    out.push('\n');
+    out.push_str(block.trim_end());
+    out.push('\n');
+    write(path, &out)?;
+    Ok(id)
+}
+
+/// `My Blog!` becomes `my-blog`, for an id a human can read in the config file.
+fn slug(s: &str) -> String {
+    let mut out = String::new();
+    let mut dash = false;
+    for c in s.chars() {
+        if c.is_ascii_alphanumeric() {
+            out.push(c.to_ascii_lowercase());
+            dash = false;
+        } else if !dash && !out.is_empty() {
+            out.push('-');
+            dash = true;
+        }
+    }
+    let trimmed = out.trim_end_matches('-').to_string();
+    if trimmed.is_empty() { "custom".to_string() } else { trimmed }
+}
+
 pub fn add_service(path: &Path, block: &str, id: &str) -> Result<(), String> {
     if id.trim().is_empty() {
         return Err("a service needs an id".into());

@@ -180,7 +180,11 @@ impl Snapshot {
 }
 
 /// Probe every service concurrently and return payload rows in configuration order.
-pub fn sample(services: &[Service], snapshot: Option<&Snapshot>) -> Vec<serde_json::Value> {
+pub fn sample(
+    services: &[Service],
+    snapshot: Option<&Snapshot>,
+    db_path: &std::path::Path,
+) -> Vec<serde_json::Value> {
     let t0 = Instant::now();
     let owned;
     let snap = match snapshot {
@@ -246,7 +250,7 @@ pub fn sample(services: &[Service], snapshot: Option<&Snapshot>) -> Vec<serde_js
                             .and_then(|p| snap.rss_for_port(p))
                             .or_else(|| snap.rss_for_unique(&svc.id))
                             .unwrap_or(0.0);
-                        (probes::run(svc), ram)
+                        (probes::run_with(svc, db_path), ram)
                     };
                     out.lock().unwrap().push((i, triple, ram));
                 }

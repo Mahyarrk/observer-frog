@@ -8,7 +8,7 @@ use rusqlite::{Connection, OpenFlags};
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-pub const SCHEMA_VERSION: i64 = 12;
+pub const SCHEMA_VERSION: i64 = 13;
 pub const RAW_RETENTION_S: i64 = 86_400; // 24 h of per-check rows
 pub const ROLLUP_RETENTION_S: i64 = 2_592_000; // 30 days of hourly counters
 
@@ -24,6 +24,17 @@ CREATE TABLE IF NOT EXISTS schema_version (
 CREATE TABLE IF NOT EXISTS settings (
     key   TEXT PRIMARY KEY,
     value TEXT NOT NULL DEFAULT ''
+);
+
+-- A push monitor's evidence. One row per service: the epoch of the last beat it announced.
+--
+-- No history: the question is only "when did it last speak", and keeping every beat would grow a
+-- table for a cron job that runs every minute to no purpose. The compare-and-record is what proves
+-- liveness, so the newest value is all that is ever read.
+CREATE TABLE IF NOT EXISTS push_beats (
+    service_id    TEXT PRIMARY KEY,
+    last_beat_ts  INTEGER NOT NULL DEFAULT 0,
+    beats         INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS service_checks (
@@ -593,6 +604,16 @@ pub fn init(path: &Path) -> rusqlite::Result<i64> {
                 )?;
                 version = 12;
             }
+            if version < 13 {
+                conn.execute_batch(
+                    "CREATE TABLE IF NOT EXISTS push_beats (
+                         service_id    TEXT PRIMARY KEY,
+                         last_beat_ts  INTEGER NOT NULL DEFAULT 0,
+                         beats         INTEGER NOT NULL DEFAULT 0
+                     );",
+                )?;
+                version = 13;
+            }
             conn.execute(
                 "UPDATE schema_version SET version = ?, applied_ts = ?",
                 (version, now()),
@@ -638,6 +659,70 @@ pub fn ignored_ids(path: &Path, node_id: &str) -> rusqlite::Result<Vec<String>> 
         conn.prepare("SELECT service_id FROM ignored WHERE node_id = ? ORDER BY service_id")?;
     let rows = stmt.query_map((node_id,), |r| r.get::<_, String>(0))?;
     rows.collect()
+}
+
+/// Record a beat. Returns the new total, which the route echoes so a script can log it.
+pub fn record_beat(db_path: &Path, service_id: &str) -> rusqlite::Result<i64> {
+    let conn = connect(db_path)?;
+    conn.execute(
+        "INSERT INTO push_beats (service_id, last_beat_ts, beats) VALUES (?1, ?2, 1) \
+         ON CONFLICT(service_id) DO UPDATE SET last_beat_ts = excluded.last_beat_ts, \
+                                              beats = beats + 1",
+        (service_id, now()),
+    )?;
+    Ok(conn
+        .query_row("SELECT beats FROM push_beats WHERE service_id = ?1", (service_id,), |r| r.get(0))
+        .unwrap_or(1))
+}
+
+/// Forget a beat row, so removing and re-adding a monitor does not inherit a stale timestamp.
+pub fn forget_beat(db_path: &Path, service_id: &str) {
+    if let Ok(conn) = connect(db_path) {
+        let _ = conn.execute("DELETE FROM push_beats WHERE service_id = ?1", (service_id,));
+    }
+}
+
+/// Per-service push secrets, hashed. One credential per monitor, so a leaked script can only beat
+/// the monitor it was written for.
+fn beat_key(service_id: &str) -> String {
+    format!("beat_secret:{service_id}")
+}
+
+pub fn set_beat_secret(db_path: &Path, service_id: &str, digest: &str) -> Result<(), String> {
+    let conn = connect(db_path).map_err(|e| e.to_string())?;
+    conn.execute(
+        "INSERT INTO settings (key, value) VALUES (?1, ?2) \
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        (beat_key(service_id), digest),
+    )
+    .map(|_| ())
+    .map_err(|e| e.to_string())
+}
+
+pub fn beat_secret(db_path: &Path, service_id: &str) -> Option<String> {
+    let conn = connect(db_path).ok()?;
+    conn.query_row(
+        "SELECT value FROM settings WHERE key = ?1",
+        (beat_key(service_id),),
+        |r| r.get::<_, String>(0),
+    )
+    .ok()
+}
+
+/// Every service id that has a push digest, so the route can refuse an unknown one without a
+/// separate index.
+pub fn beat_services(db_path: &Path) -> Vec<String> {
+    let Ok(conn) = connect(db_path) else { return Vec::new() };
+    let Ok(mut st) = conn.prepare("SELECT key FROM settings WHERE key LIKE 'beat_secret:%'") else {
+        return Vec::new();
+    };
+    st.query_map([], |r| r.get::<_, String>(0))
+        .map(|rows| {
+            rows.flatten()
+                .filter_map(|k| k.strip_prefix("beat_secret:").map(|s| s.to_string()))
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// A display name the operator typed, for any device including this one.
