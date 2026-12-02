@@ -464,6 +464,55 @@ pub fn probe_iface(name: &str) -> Triple {
     }
 }
 
+/// As `run`, for a probe that needs somewhere to look.
+///
+/// Only `push` uses the path, and only because its evidence is a stored beat rather than a
+/// connection. Everything else has no use for it, which is why `run` still exists and stays the
+/// default: a probe that does not touch the database should not be told where it is.
+pub fn run_with(service: &crate::config::Service, db_path: &std::path::Path) -> Triple {
+    if service.probe == "push" {
+        return probe_push(db_path, &service.id, service.max_age_s, service.timeout);
+    }
+    run(service)
+}
+
+/// A push monitor: up while the operator's script keeps calling the beat route.
+///
+/// `max_age_s` is how long a beat stays good; `timeout` is the extra grace on top, so a job that
+/// runs every hour with a five minute grace reads up until sixty-five minutes after its last beat.
+/// Nothing is dialled here. A missing beat is the whole signal, which is why this is the only probe
+/// whose answer improves when the monitored thing is on a machine we cannot reach.
+fn probe_push(db_path: &std::path::Path, service_id: &str, max_age_s: i64, grace_s: f64) -> Triple {
+    let window = max_age_s.max(60) + grace_s.max(0.0) as i64;
+    let Ok(conn) = crate::db::connect(db_path) else {
+        return result(STATE_UNAVAILABLE, "cannot read the beat store", 0);
+    };
+    let last: Option<i64> = conn
+        .query_row(
+            "SELECT last_beat_ts FROM push_beats WHERE service_id = ?1",
+            (service_id,),
+            |r| r.get(0),
+        )
+        .ok();
+    let now = crate::db::now();
+    match last {
+        None => result(STATE_DOWN, "no beat received yet", 0),
+        Some(ts) => {
+            let age = now - ts;
+            if age <= window {
+                result(STATE_UP, &format!("beat {}s ago", age), 0)
+            } else {
+                let mins = age / 60;
+                result(
+                    STATE_DOWN,
+                    &format!("last beat {}m ago, expected every {}m", mins, (max_age_s.max(60)) / 60),
+                    0,
+                )
+            }
+        }
+    }
+}
+
 pub fn run(service: &crate::config::Service) -> Triple {
     let out = match service.probe.as_str() {
         "http" => probe_http(&service.target, &service.expect_status, &service.contains, service.timeout),
@@ -481,6 +530,8 @@ pub fn run(service: &crate::config::Service) -> Triple {
         }
         "file_age" => probe_file_age(&service.target, service.max_age_s),
         "file_json" => probe_file_json(&service.target, &service.field, &service.contains),
+        // Handled by `run_with`, which knows where the database is.
+        "push" => result(STATE_UNAVAILABLE, "a push monitor needs the beat store", 0),
         other => result(STATE_UNAVAILABLE, &format!("unknown probe {other:?}"), 0),
     };
     out
@@ -555,6 +606,38 @@ mod tests {
         h2.join().ok();
         assert_eq!(state2, STATE_DEGRADED, "detail: {detail}");
         assert!(detail.contains("wanted 200-299"), "{}", detail);
+    }
+
+    /// A push monitor reads `up` while its beat is fresh and `down` once it falls outside the window.
+    ///
+    /// Nothing is dialled: the absence of a beat is the whole signal, which is why this probe works
+    /// for a cron job on a machine nothing can reach.
+    #[test]
+    fn a_push_monitor_reads_up_while_the_beat_is_fresh() {
+        let dir = std::env::temp_dir().join(format!("of-beat-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = dir.join("status.db");
+        let _ = std::fs::remove_file(&db);
+        crate::db::init(&db).unwrap();
+
+        // No beat at all: not yet running.
+        let (state, detail, _) = probe_push(&db, "job", 900, 60.0);
+        assert_eq!(state, STATE_DOWN, "detail: {detail}");
+        assert!(detail.contains("no beat"), "{}", detail);
+
+        crate::db::record_beat(&db, "job").unwrap();
+        let (state, detail, _) = probe_push(&db, "job", 900, 60.0);
+        assert_eq!(state, STATE_UP, "a beat just landed: {detail}");
+
+        // Age the beat past the window.
+        let conn = crate::db::connect(&db).unwrap();
+        conn.execute("UPDATE push_beats SET last_beat_ts = ?1 WHERE service_id = 'job'",
+                     (crate::db::now() - 4000,)).unwrap();
+        let (state, detail, _) = probe_push(&db, "job", 900, 60.0);
+        assert_eq!(state, STATE_DOWN, "detail: {detail}");
+        assert!(detail.contains("last beat"), "{}", detail);
+
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

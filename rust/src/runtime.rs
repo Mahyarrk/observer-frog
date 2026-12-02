@@ -182,7 +182,7 @@ pub fn run(cfg: Config, config_path: Option<PathBuf>, tls: Option<(PathBuf, Path
                 let interval = cfg_now.poll_interval.max(1);
                 let started = Instant::now();
 
-                let rows = poller::sample(&cfg_now.services, None);
+                let rows = poller::sample(&cfg_now.services, None, &cfg_now.db_path);
                 let ts = crate::db::now();
                 let state_rows: Vec<state::Row> = rows
                     .iter()

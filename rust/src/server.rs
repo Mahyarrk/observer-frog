@@ -261,7 +261,7 @@ impl App {
             *lock = true;
         }
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let rows = poller::sample(&self.cfg.services, None);
+            let rows = poller::sample(&self.cfg.services, None, &self.cfg.db_path);
             let ts = now();
             let state_rows: Vec<state::Row> = rows
                 .iter()
@@ -641,8 +641,14 @@ impl ConnMeta {
 /// endpoint, and health exists so a monitor can see the port is alive.
 pub const REPORTS_PORT_ROUTES: &[&str] = &["/api/report", "/api/health"];
 
+/// Routes on the report listener that carry an id in the path, so they are matched by prefix.
+///
+/// A push monitor's script has no session and must not need one, which is why its beat lives here
+/// rather than on the dashboard port. It authenticates with its own per-service secret.
+pub const REPORTS_PORT_PREFIXES: &[&str] = &["/api/beat/"];
+
 pub fn reports_port_allows(path: &str) -> bool {
-    REPORTS_PORT_ROUTES.contains(&path)
+    REPORTS_PORT_ROUTES.contains(&path) || REPORTS_PORT_PREFIXES.iter().any(|p| path.starts_with(p))
 }
 
 /// Routes an anonymous visitor may reach on the dashboard port.
@@ -663,7 +669,15 @@ pub fn is_public(normalized: &str) -> bool {
 }
 
 /// The routes that accept a machine's bearer token rather than a person's session.
+/// Routes authenticated by a credential carried in the request rather than by a session cookie.
+///
+/// A push monitor's beat is here for the same reason a node report is: the caller is a script, not a
+/// person, and it has its own secret. Being listed here means the session gate steps aside and the
+/// handler does the checking.
 pub const MACHINE_ROUTES: &[&str] = &["/api/report"];
+
+/// Machine routes that carry an id in the path, matched by prefix.
+pub const MACHINE_ROUTE_PREFIXES: &[&str] = &["/api/beat/"];
 
 /// Every route the dashboard serves. Kept here so the admin surface is a list a reader can see,
 /// rather than something discovered by scrolling a thousand-line match.
@@ -678,6 +692,10 @@ pub const DASHBOARD_ROUTES: &[&str] = &[
     "/api/health",
     "/api/node/name",
     "/api/report",
+    // A push monitor's beat. Matched by prefix because the id is in the path; the test below scans
+    // for literals, so the base spelling is listed here and the prefix table beside the report-port
+    // allowlist is what actually routes it.
+    "/api/beat/",
     "/api/settings",
     "/api/autostart",
     "/api/discover/services",
@@ -1048,6 +1066,7 @@ fn route(
     if is_api
         && !is_public(&normalized)
         && !MACHINE_ROUTES.contains(&normalized.as_str())
+        && !MACHINE_ROUTE_PREFIXES.iter().any(|p| normalized.starts_with(p))
     {
         if !session_valid(app, &req.headers, conn) {
             return (401, json_ct, json_bytes(&json!({
@@ -1353,6 +1372,33 @@ fn route(
                     })), false)
                 }
                 Err(e) => (500, json_ct, json_bytes(&json!({"ok": false, "error": e})), false),
+            }
+        }
+        ("POST", _) if normalized.starts_with("/api/beat/") => {
+            let id = normalized.trim_start_matches("/api/beat/").trim().to_string();
+            if id.is_empty() {
+                return (400, json_ct, json_bytes(&json!({"ok": false, "error": "missing service id"})), false);
+            }
+            let expected = db::beat_secret(&app.cfg.db_path, &id);
+            let Some(expected) = expected else {
+                // Unknown id: the same 404 a dashboard route gets on this port, so a scanner learns
+                // nothing about which monitors exist.
+                return (404, json_ct, json_bytes(&json!({"ok": false, "error": "not found"})), false);
+            };
+            let got = req
+                .headers
+                .get("authorization")
+                .and_then(|v| v.strip_prefix("Bearer ").or_else(|| v.strip_prefix("bearer ")))
+                .map(|s| s.trim().to_string())
+                .unwrap_or_default();
+            let got_digest = crate::ingest::token_digest(&got);
+            let same = crate::ingest::constant_time_eq(got_digest.as_bytes(), expected.as_bytes());
+            if got.is_empty() || !same {
+                return (401, json_ct, json_bytes(&json!({"ok": false, "error": "bad beat secret"})), false);
+            }
+            match db::record_beat(&app.cfg.db_path, &id) {
+                Ok(total) => (200, json_ct, json_bytes(&json!({"ok": true, "service": id, "beats": total})), false),
+                Err(e) => (500, json_ct, json_bytes(&json!({"ok": false, "error": e.to_string()})), false),
             }
         }
         ("POST", _) if normalized == "/api/report" => {
@@ -2582,7 +2628,7 @@ mod tests {
         // match arms themselves. This stays as a cheap smoke check on the literal.
         assert_eq!(
             DASHBOARD_ROUTES.len(),
-            37,
+            38,
             "a route was added; classify it deliberately"
         );
 

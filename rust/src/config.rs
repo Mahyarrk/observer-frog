@@ -8,7 +8,7 @@ use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-pub const PROBES: &[&str] = &["http", "tcp", "process", "file_age", "file_json"];
+pub const PROBES: &[&str] = &["http", "tcp", "process", "file_age", "file_json", "push"];
 pub const SINK_TYPES: &[&str] = &["ntfy", "webhook", "telegram"];
 
 /// The poll interval is bounded because the dead man's switch uses a fixed 300 s threshold. A 10
@@ -461,8 +461,15 @@ fn as_service(raw: &toml::Table, where_: &str) -> Result<Service, ConfigError> {
         )));
     }
     let target = str_of(raw.get("target")).trim().to_string();
-    if target.is_empty() {
+    // A push monitor has nothing to dial: the operator's script calls us. Every other probe needs
+    // somewhere to look, so the requirement stays for those.
+    if target.is_empty() && probe != "push" {
         return Err(ConfigError(format!("{where_}: service '{sid}' has no target")));
+    }
+    if probe == "push" && int_of(raw.get("max_age_s")) <= 0 {
+        return Err(ConfigError(format!(
+            "{where_}: push service '{sid}' needs max_age_s, the window a beat stays good for"
+        )));
     }
     let name = match raw.get("name") {
         Some(v) => str_of(Some(v)),

@@ -53,9 +53,18 @@ fn config_path() -> Option<PathBuf> {
     std::env::var("OF_PARITY_CONFIG").ok().map(PathBuf::from)
 }
 
+/// A throwaway database path. `sample` takes one because a push monitor's evidence lives in the
+/// database; these tests have no push services, so the path is only ever opened and found empty.
+fn temp_db(tag: &str) -> PathBuf {
+    let p = std::env::temp_dir().join(format!("of-mem-{}-{}.db", tag, std::process::id()));
+    let _ = std::fs::remove_file(&p);
+    p
+}
+
 #[test]
 fn a_wave_stays_within_the_memory_budget() {
     let before = peak_rss_mb();
+    let db = temp_db("wave");
 
     let services = match config_path() {
         Some(p) => config::load(Some(&p)).map(|c| c.services).unwrap_or_default(),
@@ -64,7 +73,7 @@ fn a_wave_stays_within_the_memory_budget() {
 
     // Run a wave. With no config this still exercises the process snapshot, which is the part
     // that allocates most: one scan over every process on the machine.
-    let rows = poller::sample(&services, None);
+    let rows = poller::sample(&services, None, &db);
     assert_eq!(rows.len(), services.len(), "a wave must return one row per service");
 
     let after = peak_rss_mb();
@@ -79,7 +88,8 @@ fn a_wave_stays_within_the_memory_budget() {
 fn an_empty_service_list_costs_almost_nothing() {
     // A dashboard with no services configured must not be heavier than the process snapshot.
     let before = peak_rss_mb();
-    let rows = poller::sample(&[], None);
+    let db = temp_db("empty");
+    let rows = poller::sample(&[], None, &db);
     assert!(rows.is_empty());
     let after = peak_rss_mb();
     assert!(
