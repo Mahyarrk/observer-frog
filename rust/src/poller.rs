@@ -273,6 +273,11 @@ pub fn sample(
             "latency_ms": ms,
             "ports": svc.ports,
             "address": svc.target,
+            // Whether this check proves what it is looking at. A catalog entry always does, because
+            // the parser refuses an unsigned one. A custom entry may not, and the card says so rather
+            // than letting a port-open test pass as a verified service.
+            "has_signature": !svc.contains.is_empty(),
+            "probe": svc.probe,
         });
         // Only a real measurement is published. Absence becomes "—" in the UI; a literal 0 would
         // read as "this service uses no memory", which we have not measured and must not claim.

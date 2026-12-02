@@ -2194,6 +2194,25 @@
       <div class="header-sub-row">
         <div class="node-bar" id="node-bar" hidden>
           <label class="node-bar-label">NODE</label>
+          <!-- Pause silences alerts without stopping the probes, because the samples are what prove
+               the machine came back. Stored as an absolute deadline server-side, so it survives a
+               restart rather than resetting with one. -->
+          <div class="node-picker" id="pause-picker">
+            <button class="svc-picker-btn" id="pause-btn" type="button"
+                    aria-haspopup="listbox" aria-expanded="false" title="Pause alerts for this machine">
+              <span class="svc-picker-current"><span id="pause-label">Pause</span></span>
+            </button>
+            <div class="svc-picker-menu" id="pause-menu" role="listbox" hidden>
+              <button class="svc-opt" type="button" data-min="0">Resume now</button>
+              <button class="svc-opt" type="button" data-min="15">15 minutes</button>
+              <button class="svc-opt" type="button" data-min="30">30 minutes</button>
+              <button class="svc-opt" type="button" data-min="60">1 hour</button>
+              <button class="svc-opt" type="button" data-min="180">3 hours</button>
+              <button class="svc-opt" type="button" data-min="360">6 hours</button>
+              <button class="svc-opt" type="button" data-min="720">12 hours</button>
+              <button class="svc-opt" type="button" data-min="1440">24 hours</button>
+            </div>
+          </div>
           <div class="svc-picker node-picker" id="node-picker">
             <button class="svc-picker-btn" id="node-picker-btn" type="button"
                     aria-haspopup="listbox" aria-expanded="false">
@@ -2786,7 +2805,7 @@
       const API_BASE = (window.location.pathname.replace(/\/$/, '') || '');
       // Bump on every shell change. Declared before first use: a `const` referenced above its
       // declaration throws a TDZ error and takes the whole script down (it did).
-      const BUILD = 'of-96';
+      const BUILD = 'of-97';
       // Show the address actually in use, not a baked-in host.
       (function () {
         const el = document.getElementById('brand-url');
@@ -3653,6 +3672,9 @@
                 <div class="card-bottom">
                   <div class="service-metrics">
                     <span class="port-badge" title="Listening port">${svc.ports ? ':' + escapeHtml(svc.ports) : ':—'}</span>
+                    ${svc.group === 'Custom' && svc.probe === 'http' && !svc.has_signature
+                      ? '<span class="detail-badge" title="No phrase is required to match, so this check only proves something answered on that port">no signature</span>'
+                      : ''}
                     <span class="detail-badge" title="${escapeHtml(svc.detail)}">${escapeHtml(svc.detail || 'N/A')}</span>
                     ${renderLatency(svc.latency_ms)}
                     ${renderRam(svc.ram_mb)}
@@ -4201,6 +4223,68 @@
           }
         } catch (e) { if (note) note.textContent = 'add failed: ' + e; }
       }
+
+      // ---- pause ----
+      // A machine-level pause, because restarting a box is the common case and ticking ten services
+      // to do it is the reason people switch alerting off entirely.
+      async function setPause(minutes) {
+        const btn = document.getElementById('pause-btn');
+        const label = document.getElementById('pause-label');
+        if (btn) btn.disabled = true;
+        try {
+          const res = await api('/api/pause', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ minutes }),
+          });
+          if (!res || !res.ok) {
+            if (label) label.textContent = (res && res.error) || 'pause failed';
+            return;
+          }
+          paintPause(minutes > 0 ? res.until_ts : 0);
+        } catch (e) {
+          if (label) label.textContent = 'pause failed';
+        } finally {
+          if (btn) btn.disabled = false;
+        }
+      }
+
+      /// Show how long is left, and keep showing it: a card that silently disappears during a pause
+      /// reads as broken monitoring rather than as a deliberate silence.
+      function paintPause(untilTs) {
+        const label = document.getElementById('pause-label');
+        if (!label) return;
+        if (!untilTs || untilTs * 1000 <= Date.now()) {
+          label.textContent = 'Pause';
+          return;
+        }
+        const mins = Math.max(1, Math.round((untilTs * 1000 - Date.now()) / 60000));
+        label.textContent = mins >= 60
+          ? 'Paused · ' + Math.round(mins / 60) + 'h left'
+          : 'Paused · ' + mins + 'm left';
+      }
+
+      document.getElementById('pause-btn')?.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const menu = document.getElementById('pause-menu');
+        const btn = document.getElementById('pause-btn');
+        if (!menu) return;
+        menu.hidden = !menu.hidden;
+        if (btn) btn.setAttribute('aria-expanded', String(!menu.hidden));
+      });
+      document.querySelectorAll('#pause-menu .svc-opt').forEach((b) => {
+        b.addEventListener('click', () => {
+          document.getElementById('pause-menu').hidden = true;
+          setPause(parseInt(b.dataset.min, 10) || 0);
+        });
+      });
+      // The same capture-phase dismissal the other pickers use, so the tap that closes the menu also
+      // reaches whatever is underneath it.
+      document.addEventListener('pointerdown', (e) => {
+        const menu = document.getElementById('pause-menu');
+        if (!menu || menu.hidden) return;
+        if (!e.target.closest('#pause-picker')) menu.hidden = true;
+      }, true);
 
       // ---- custom entries ----
       // Two kinds behind one form, because they share nothing but a name. `customKind` decides which
