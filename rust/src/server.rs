@@ -2561,6 +2561,125 @@ mod tests {
         ConnMeta::new(ListenerRole::Dashboard, Some("127.0.0.1:50000".parse().unwrap()))
     }
 
+    /// What the chart actually receives from the route, through the real auth gate.
+    ///
+    /// The blank chart is a fetch problem, not a rendering one, so the assertion is on the response
+    /// body the browser would parse.
+    #[test]
+    fn the_history_route_returns_a_series_the_chart_can_read() {
+        let dir = std::env::temp_dir().join(format!("of-hist-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = dir.join("status.db");
+        let _ = std::fs::remove_file(&db);
+        crate::db::init(&db).unwrap();
+        let conn = crate::db::connect(&db).unwrap();
+        let now = crate::db::now();
+        for h in 0..48 {
+            conn.execute(
+                "INSERT INTO hourly_rollup (node_id, service_id, hour_ts, up_n, deg_n, down_n, lat_sum, lat_n) \
+                 VALUES ('n', 'alpha', ?1, 1, 0, 0, 12, 1)",
+                (now - h * 3600,),
+            )
+            .unwrap();
+        }
+        drop(conn);
+
+        let cfg_path = dir.join("config.toml");
+        std::fs::write(
+            &cfg_path,
+            format!("db_path = \"{}\"\n\n[node]\nid = \"n\"\n\n[serve]\nenabled = true\nbind = \"127.0.0.1\"\nport = 8787\nreport_port = 8786\n", db.display()),
+        )
+        .unwrap();
+        crate::auth::set_password(&db, "test-password-123").unwrap();
+        let token = crate::auth::mint(&db).unwrap();
+        let cfg = crate::config::load(Some(&cfg_path)).unwrap();
+        let app = Arc::new(App::new(cfg, 30));
+        let mut cookie = None;
+        let mut headers = std::collections::HashMap::new();
+        headers.insert("cookie".into(), format!("of_session={token}"));
+
+        let req = Request {
+            method: "GET".into(),
+            path: "/api/history".into(),
+            query: std::collections::HashMap::from([
+                ("days".to_string(), "30".to_string()),
+                ("series".to_string(), "1".to_string()),
+            ]),
+            headers,
+            body: Vec::new(),
+            declared_len: 0,
+        };
+        let (code, _, payload, _) = route(&req, &app, loopback(), &mut cookie);
+        assert_eq!(code, 200, "{}", String::from_utf8_lossy(&payload));
+        let v: Value = serde_json::from_slice(&payload).unwrap();
+        let services = v["series"]["services"]
+            .as_array()
+            .unwrap_or_else(|| panic!("series.services must be a list, got: {}", &v.to_string()[..200.min(v.to_string().len())]));
+        assert_eq!(services.len(), 1);
+        assert!(services[0]["points"].as_array().map(|p| !p.is_empty()).unwrap_or(false));
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// The 30-day series must carry a point for every service that has rollups in the window.
+    ///
+    /// This is the shape the chart reads. A payload that nests differently, or a window that comes
+    /// back empty because the rollup query is wrong, shows as a blank chart with no error anywhere.
+    #[test]
+    fn the_thirty_day_series_has_points_for_every_service() {
+        let dir = std::env::temp_dir().join(format!("of-series-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = dir.join("status.db");
+        let _ = std::fs::remove_file(&db);
+        crate::db::init(&db).unwrap();
+
+        // Two days of hourly rollups for two services, written directly: the point is the read path.
+        let conn = crate::db::connect(&db).unwrap();
+        let now = crate::db::now();
+        for svc in ["alpha", "beta"] {
+            for h in 0..48 {
+                conn.execute(
+                    "INSERT INTO hourly_rollup (node_id, service_id, hour_ts, up_n, deg_n, down_n, lat_sum, lat_n) \
+                     VALUES ('n', ?1, ?2, 1, 0, 0, 12, 1)",
+                    (svc, now - h * 3600),
+                )
+                .unwrap();
+            }
+        }
+        drop(conn);
+
+        let cfg_path = dir.join("config.toml");
+        std::fs::write(
+            &cfg_path,
+            format!("db_path = \"{}\"\n\n[node]\nid = \"n\"\n\n[serve]\nenabled = true\nbind = \"127.0.0.1\"\nport = 8787\nreport_port = 8786\n", db.display()),
+        )
+        .unwrap();
+        let cfg = crate::config::load(Some(&cfg_path)).unwrap();
+        let app = Arc::new(App::new(cfg, 30));
+
+        let series = build_series(&app, "n", 30);
+        let services = series["services"].as_array().expect("services must be a list");
+        assert_eq!(services.len(), 2, "both services must appear: {series}");
+        for s in services {
+            let points = s["points"].as_array().expect("points must be a list");
+            assert!(!points.is_empty(), "a service with rollups must have points");
+            assert!(points[0]["hour_ts"].is_i64(), "each point needs a timestamp");
+        }
+        assert_eq!(series["hours"], 720, "the chart's window is in hours");
+
+        // And it must be nested under `series` when asked for, which is what the chart reads.
+        let mut body = json!({"ok": true});
+        if let Some(obj) = body.as_object_mut() {
+            obj.insert("series".into(), json!(build_series(&app, "n", 30)));
+        }
+        assert!(
+            body["series"]["services"].is_array(),
+            "the chart reads body.series.services, so that is the shape to keep"
+        );
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
     /// The custom-service route writes a block that the config parser accepts, and gives a push
     /// monitor a secret exactly once.
     ///
