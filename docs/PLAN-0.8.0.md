@@ -21,6 +21,7 @@ decisions in this plan exist to keep them cheap later. They are called out where
 | W4 probes | need the Surface: docker and wireguard entries |
 | W5 indefinite pause | **done** — `-1` sentinel, 2 tests |
 | W6 documentation | **done** — install, uninstall, `.bat` recipe, unsigned warning |
+| Hardware test sheet | [TESTING-WINDOWS.md](TESTING-WINDOWS.md) — 12 steps, run before release |
 
 ## Done when
 
