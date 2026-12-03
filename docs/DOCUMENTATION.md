@@ -1047,8 +1047,9 @@ Shipped so far:
 **0.7.8 is the current release.** 241 tests, one source tree, macOS and two Linux distributions, two
 published binaries.
 
-Next is 0.8.0, which adds Windows, gated on a machine existing to test against, because Task Scheduler
-is not systemd and a claim without a machine under it is not a claim.
+Next is 0.8.0, which adds Windows. The gate is met: it builds and runs on real hardware, and the plan
+is in [PLAN-0.8.0.md](PLAN-0.8.0.md). Task Scheduler is not systemd, so the installer is written
+against the machine rather than reasoned about.
 
 ### Deliberately not doing
 
