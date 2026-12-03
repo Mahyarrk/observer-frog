@@ -357,7 +357,10 @@
     }
 
     .brand-url {
-      font-size: var(--t-meta);
+      /* One step down the scale from the other metadata, plus a hair of tracking: the address is
+         long enough that at --t-meta it spent its last characters on an ellipsis. */
+      font-size: var(--t-label);
+      letter-spacing: -0.02em;
       color: var(--text-muted);
       font-family: var(--font-mono);
       white-space: nowrap;
@@ -2807,7 +2810,7 @@
       const API_BASE = (window.location.pathname.replace(/\/$/, '') || '');
       // Bump on every shell change. Declared before first use: a `const` referenced above its
       // declaration throws a TDZ error and takes the whole script down (it did).
-      const BUILD = 'of-103';
+      const BUILD = 'of-104';
       // Show the address actually in use, not a baked-in host.
       (function () {
         const el = document.getElementById('brand-url');
