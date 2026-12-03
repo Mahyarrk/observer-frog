@@ -14,9 +14,9 @@ use std::path::Path;
 
 /// A token for a new pairing, 32 bytes of OS randomness in hex.
 ///
-/// `getrandom` is one dependency away, but `/dev/urandom` is the same source on every platform this
-/// builds for, and reading it needs no build-time machinery. Windows has no /dev, so that branch is
-/// called out rather than silently producing zeros.
+/// No crate for this: `/dev/urandom` is the kernel's own source on Unix, and `BCryptGenRandom` is
+/// the same thing on Windows. Both are already on the machine, so a dependency would only be a
+/// second way to reach the same entropy.
 pub fn new_token() -> Result<String, String> {
     let mut buf = [0u8; 32];
     #[cfg(unix)]
@@ -25,11 +25,40 @@ pub fn new_token() -> Result<String, String> {
         let mut f = std::fs::File::open("/dev/urandom").map_err(|e| format!("no /dev/urandom: {e}"))?;
         f.read_exact(&mut buf).map_err(|e| format!("cannot read random bytes: {e}"))?;
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
     {
-        return Err("token generation is not implemented on this platform yet".into());
+        // A whole 32 bytes or nothing: a short token is a weaker token, and the caller has no way to
+        // tell the difference once it is hex.
+        let status = unsafe {
+            bcrypt::gen_random(buf.as_mut_ptr(), buf.len() as u32)
+        };
+        if status != 0 {
+            return Err(format!("BCryptGenRandom failed with status {status:#x}"));
+        }
     }
     Ok(buf.iter().map(|b| format!("{b:02x}")).collect())
+}
+
+/// The one Windows call this file needs, declared rather than pulled in as a crate.
+#[cfg(windows)]
+mod bcrypt {
+    #[link(name = "bcrypt")]
+    extern "system" {
+        #[link_name = "BCryptGenRandom"]
+        fn bcrypt_gen_random(
+            algorithm: *mut core::ffi::c_void,
+            buffer: *mut u8,
+            len: u32,
+            flags: u32,
+        ) -> i32;
+    }
+
+    /// `BCRYPT_USE_SYSTEM_PREFERRED_RNG`: let Windows pick the generator.
+    const USE_SYSTEM_PREFERRED_RNG: u32 = 0x0000_0002;
+
+    pub unsafe fn gen_random(buf: *mut u8, len: u32) -> i32 {
+        unsafe { bcrypt_gen_random(core::ptr::null_mut(), buf, len, USE_SYSTEM_PREFERRED_RNG) }
+    }
 }
 
 /// Record a tail's request against this head.

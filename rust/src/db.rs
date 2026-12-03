@@ -336,13 +336,25 @@ const _: () = assert!(
 );
 
 /// Hours and minutes in local time, for a human-readable stamp in an alert.
+///
+/// Split by platform rather than checked at runtime: Windows has no `localtime_r`, and it names its
+/// equivalent `localtime_s` with the arguments the other way round and an errno return.
 pub fn local_hm(ts: i64) -> (u32, u32) {
     #[allow(deprecated)]
     unsafe {
         let t = ts as libc::time_t;
         let mut tm: libc::tm = std::mem::zeroed();
-        if libc::localtime_r(&t, &mut tm).is_null() {
-            return (0, 0);
+        #[cfg(windows)]
+        {
+            if libc::localtime_s(&mut tm, &t) != 0 {
+                return (0, 0);
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            if libc::localtime_r(&t, &mut tm).is_null() {
+                return (0, 0);
+            }
         }
         (tm.tm_hour as u32, tm.tm_min as u32)
     }
