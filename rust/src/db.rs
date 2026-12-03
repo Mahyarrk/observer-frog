@@ -709,13 +709,55 @@ pub fn forget_cert_days(db_path: &Path) {
 }
 
 /// Services currently recorded as down, with the detail to repeat.
-pub fn down_services(db_path: &Path) -> rusqlite::Result<Vec<(String, String)>> {
+pub fn down_services(db_path: &Path) -> rusqlite::Result<Vec<(String, String, String)>> {
     let conn = connect(db_path)?;
     let mut st = conn.prepare(
-        "SELECT service_id, last_detail FROM service_state WHERE state = 'down' ORDER BY service_id",
+        "SELECT node_id, service_id, last_detail FROM service_state WHERE state = 'down' ORDER BY service_id",
     )?;
-    let rows = st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+    // The node travels with the service: a repeat alert has to name the machine it is about, and
+    // looking the node up by the service id is what made these read "9router is still down".
+    let rows = st.query_map([], |r| {
+        Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?))
+    })?;
     Ok(rows.flatten().collect())
+}
+
+/// Drop rows for services that are no longer in the config.
+///
+/// Nothing used to delete a service row, so a service deleted while it was down stayed in the
+/// database at its last state and `due_repeats` kept alerting on it every six hours, forever. Only
+/// services belonging to `node_id` are considered, so a tail's rows are never judged against the
+/// head's config.
+pub fn prune_missing_services(db_path: &Path, node_id: &str, live: &[String]) -> usize {
+    let Ok(conn) = connect(db_path) else { return 0 };
+    let mut st = match conn.prepare("SELECT service_id FROM service_state WHERE node_id = ?1") {
+        Ok(v) => v,
+        Err(_) => return 0,
+    };
+    let known: Vec<String> = match st.query_map([node_id], |r| r.get::<_, String>(0)) {
+        Ok(rows) => rows.flatten().collect(),
+        Err(_) => return 0,
+    };
+    drop(st);
+    let mut removed = 0;
+    for id in known {
+        if live.iter().any(|l| l == &id) {
+            continue;
+        }
+        let ok = conn
+            .execute(
+                "DELETE FROM service_state WHERE node_id = ?1 AND service_id = ?2",
+                (node_id, &id),
+            )
+            .unwrap_or(0);
+        if ok > 0 {
+            // The alert stamp goes with it, or a service re-added later would wait out a stale six
+            // hour window before it could say anything.
+            let _ = conn.execute("DELETE FROM settings WHERE key = ?1", (format!("alerted:{id}"),));
+            removed += 1;
+        }
+    }
+    removed
 }
 
 /// When this service was last named in an alert, so a long outage can repeat itself once.
@@ -947,7 +989,8 @@ mod realert_tests {
         }
         let down = down_services(&db).unwrap();
         assert_eq!(down.len(), 1, "only the down one repeats: {down:?}");
-        assert_eq!(down[0].0, "a");
+        assert_eq!(down[0].0, "n", "the node travels with it: {down:?}");
+        assert_eq!(down[0].1, "a");
         std::fs::remove_file(&db).ok();
     }
 }

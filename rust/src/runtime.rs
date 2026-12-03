@@ -209,6 +209,20 @@ pub fn run(cfg: Config, config_path: Option<PathBuf>, tls: Option<(PathBuf, Path
                 match state::apply_wave(&cfg_now.db_path, &cfg_now.node_id, &state_rows, Some(ts)) {
                     Ok(changes) => {
                         app.waves.fetch_add(1, Ordering::Relaxed);
+                        // A service deleted from the config leaves its last row behind, still
+                        // reading "down". Prune those here, so the dashboard and any repeat alert
+                        // see only services the operator still watches.
+                        if cfg_now.serve && !cfg_now.services.is_empty() {
+                            let live: Vec<String> =
+                                cfg_now.services.iter().map(|s| s.id.clone()).collect();
+                            let removed =
+                                crate::db::prune_missing_services(&cfg_now.db_path, &cfg_now.node_id, &live);
+                            if removed > 0 {
+                                eprintln!(
+                                    "[observer-frog] dropped {removed} row(s) for services no longer in the config"
+                                );
+                            }
+                        }
                         *app.last_wave_error.lock().unwrap() = None;
                         app.set_snapshot(rows.clone(), ts);
                         if let Some(n) = app.notifier.lock().unwrap().as_mut() {
@@ -217,8 +231,12 @@ pub fn run(cfg: Config, config_path: Option<PathBuf>, tls: Option<(PathBuf, Path
                             }
                             // A service that has been down for hours has said nothing since its
                             // first message. This is where it says so again, on the same wave, so the
-                            // pause filter and the rate ceiling apply to repeats as well.
-                            n.due_repeats(RE_ALERT_AFTER_S);
+                            // pause filter and the rate ceiling apply to repeats as well. The live
+                            // list keeps a deleted service from repeating: its row outlives the
+                            // config, so the config is what decides whether it still exists.
+                            let live: Vec<String> =
+                                cfg_now.services.iter().map(|s| s.id.clone()).collect();
+                            n.due_repeats(RE_ALERT_AFTER_S, &live, &cfg_now.node_id);
                             n.flush(None);
                         }
                         // One binary, both roles: this same wave is what gets reported. A separate
