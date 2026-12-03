@@ -189,18 +189,40 @@ pub fn disk() -> Value {
 /// with the data volume, so `total - free` counts them twice (129 GB instead of 13 GB on this
 /// machine). psutil works around it with a native call; `df -k` reports the same corrected
 /// figure, so macOS uses df and everything else uses statvfs directly.
+#[cfg(target_os = "macos")]
 fn disk_usage(path: &str) -> Option<(f64, f64, f64)> {
-    if cfg!(target_os = "macos") {
-        let out = Command::new("df").args(["-k", path]).output().ok()?;
-        let text = String::from_utf8_lossy(&out.stdout);
-        let line = text.lines().nth(1)?;
-        let cols: Vec<&str> = line.split_whitespace().collect();
-        // Filesystem 1024-blocks Used Available Capacity ... Mounted
-        let total_kb: f64 = cols.get(1)?.parse().ok()?;
-        let used_kb: f64 = cols.get(2)?.parse().ok()?;
-        let avail_kb: f64 = cols.get(3)?.parse().ok()?;
-        return Some((used_kb * 1024.0, avail_kb * 1024.0, total_kb * 1024.0));
-    }
+    let out = Command::new("df").args(["-k", path]).output().ok()?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    let line = text.lines().nth(1)?;
+    let cols: Vec<&str> = line.split_whitespace().collect();
+    // Filesystem 1024-blocks Used Available Capacity ... Mounted
+    let total_kb: f64 = cols.get(1)?.parse().ok()?;
+    let used_kb: f64 = cols.get(2)?.parse().ok()?;
+    let avail_kb: f64 = cols.get(3)?.parse().ok()?;
+    Some((used_kb * 1024.0, avail_kb * 1024.0, total_kb * 1024.0))
+}
+
+/// Windows has no `statvfs`, and `sysinfo` already reads the volume table for the other metrics, so
+/// the numbers come from the same source as everything else rather than from a shelled-out command.
+#[cfg(windows)]
+fn disk_usage(path: &str) -> Option<(f64, f64, f64)> {
+    let disks = sysinfo::Disks::new_with_refreshed_list();
+    let want = path.trim_end_matches(['\\', '/']).to_ascii_lowercase();
+    let disk = disks
+        .list()
+        .iter()
+        .filter(|d| {
+            let m = d.mount_point().to_string_lossy().trim_end_matches(['\\', '/']).to_ascii_lowercase();
+            !m.is_empty() && want.starts_with(&m)
+        })
+        .max_by_key(|d| d.mount_point().as_os_str().len())?;
+    let total = disk.total_space() as f64;
+    let avail = disk.available_space() as f64;
+    Some(((total - avail).max(0.0), avail, total))
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn disk_usage(path: &str) -> Option<(f64, f64, f64)> {
     let cpath = std::ffi::CString::new(path).ok()?;
     unsafe {
         let mut st: libc::statvfs = std::mem::zeroed();
