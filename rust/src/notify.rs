@@ -407,7 +407,7 @@ impl Digest {
                 let device = e
                     .message
                     .lines()
-                    .find_map(|l| l.strip_prefix("🖥  ").or_else(|| l.strip_prefix("🖥 ")))
+                    .find_map(|l| l.strip_prefix("🖥  ").or_else(|| l.strip_prefix("🖥 ")).or_else(|| l.strip_prefix("🖥️ ")))
                     .unwrap_or("")
                     .to_string();
                 // The service name is the title minus the leading marker and " is down".
@@ -852,6 +852,14 @@ pub struct Notifier {
 }
 
 impl Notifier {
+    /// A notifier with no sinks and no delivery thread, for tests that only inspect the digest.
+    #[cfg(test)]
+    pub fn for_test(db_path: std::path::PathBuf) -> Self {
+        let mut n = Self::new(Vec::new(), std::collections::HashMap::new(), "");
+        n.db_path = Some(db_path);
+        n
+    }
+
     pub fn new(sinks: Vec<Sink>, topics: std::collections::HashMap<String, String>, dashboard_url: &str) -> Self {
         Self::build(sinks, topics, dashboard_url, true)
     }
@@ -963,24 +971,32 @@ impl Notifier {
     /// Six hours from the last message, not from the transition, so a restart mid-outage does not
     /// produce a burst of repeats all at once. These go through `submit_events` like everything else,
     /// which means the pause filter and the rate ceiling apply to them too.
-    pub fn due_repeats(&mut self, threshold_s: i64) {
+    pub fn due_repeats(&mut self, threshold_s: i64, live: &[String], local_node: &str) {
         let Some(path) = self.db_path.clone() else { return };
         let now = crate::db::now();
-        let down: Vec<(String, String)> = match crate::db::down_services(&path) {
+        let down: Vec<(String, String, String)> = match crate::db::down_services(&path) {
             Ok(v) => v,
             Err(_) => return,
         };
-        for (id, detail) in down {
+        for (node_id, id, detail) in down {
+            // A service that is no longer in the config is not down, it is gone. Without this a
+            // deleted service kept repeating every six hours: the row outlives the config.
+            if node_id == local_node && !live.iter().any(|l| l == &id) {
+                continue;
+            }
             let last = crate::db::last_alerted(&path, &id).unwrap_or(0);
             if now - last < threshold_s {
                 continue;
             }
-            // Name it the way the dashboard does: the display name when the operator set one.
+            // The device, by display name. Resolving the *node* by the service id is what printed
+            // "9router is still down" with no machine and no time.
+            let device = self.device_label(&node_id, local_node);
             let name = crate::db::node_label(&path, &id).unwrap_or_else(|| id.clone());
             let e = Event {
-                title: format!("{name} is still down"),
+                title: format!("🔴 {name} is still down"),
                 head: String::new(),
-                message: detail,
+                // Three lines, the same shape as a fresh outage: what, which device, when.
+                message: format!("{detail}\n🖥️ {device}\n🕐 {}", stamp_of(now)),
                 priority: PRIORITY_OUTAGE,
                 tags: vec![format!("{id}-down"), "rotating_light".into()],
                 click: String::new(),
@@ -988,6 +1004,20 @@ impl Notifier {
             crate::db::set_last_alerted(&path, &id, now);
             self.digest.add(e);
         }
+    }
+
+    /// The name to print for a machine: the one set in Settings, else the running machine's own.
+    fn device_label(&self, node_id: &str, local_node: &str) -> String {
+        if let Some(p) = self.db_path.as_ref() {
+            let chosen = crate::db::display_name(p, node_id);
+            if !chosen.trim().is_empty() {
+                return chosen;
+            }
+        }
+        if node_id == local_node {
+            return local_node_name();
+        }
+        node_id.to_string()
     }
 
     /// An event that is not a service transition: the dead man's switch. Same digest, same limiter,
@@ -1268,6 +1298,140 @@ mod tests {
         assert!(up.title.starts_with("🟢"), "recovery needs the green marker: {}", up.title);
         assert!(up.message.contains("🖥️ "), "must name the device: {}", up.message);
         assert!(up.message.contains("🕐 "), "must carry the time: {}", up.message);
+    }
+
+    /// A repeat must name the device and the time, and must not fire for a deleted service.
+    ///
+    /// Broken until 0.7.8: `due_repeats` resolved the *node* by the *service* id, so the title read
+    /// "9router is still down" with no machine and no timestamp, and it walked every row in
+    /// `service_state`, a table nothing ever prunes. A service deleted while down kept repeating.
+    #[test]
+    fn a_repeat_names_the_device_and_skips_deleted_services() {
+        let dir = std::env::temp_dir().join(format!("of-repeat-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = dir.join("status.db");
+        let _ = std::fs::remove_file(&db);
+        crate::db::init(&db).unwrap();
+        crate::db::set_display_name(&db, "node-a", "Workshop").unwrap();
+
+        // Two services down: one still configured, one deleted.
+        let conn = crate::db::connect(&db).unwrap();
+        for id in ["kept", "gone"] {
+            conn.execute(
+                "INSERT INTO service_state (node_id, service_id, state, last_detail, since_ts) \
+                 VALUES ('node-a', ?1, 'down', 'connection refused', 0)",
+                (id,),
+            )
+            .unwrap();
+            crate::db::set_last_alerted(&db, id, 0);
+        }
+        drop(conn);
+
+        let mut n = Notifier::for_test(db.clone());
+        let live = vec!["kept".to_string()];
+        n.due_repeats(3600, &live, "node-a");
+
+        let titles: Vec<String> = n.digest.pending.iter().map(|e| e.title.clone()).collect();
+        assert_eq!(titles.len(), 1, "only the configured service may repeat: {titles:?}");
+        let e = &n.digest.pending[0];
+        assert!(e.title.contains("kept"), "{}", e.title);
+        assert!(e.title.starts_with("🔴"), "a repeat is an outage: {}", e.title);
+        assert!(e.message.contains("🖥️ Workshop"), "must name the device: {}", e.message);
+        assert!(e.message.contains("🕐 "), "must carry the time: {}", e.message);
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// A service deleted from the config has its row dropped, so it cannot alert again.
+    #[test]
+    fn a_deleted_service_loses_its_row_and_its_alert_stamp() {
+        let dir = std::env::temp_dir().join(format!("of-prune-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = dir.join("status.db");
+        let _ = std::fs::remove_file(&db);
+        crate::db::init(&db).unwrap();
+
+        let conn = crate::db::connect(&db).unwrap();
+        for (node, id) in [("node-a", "kept"), ("node-a", "gone"), ("other", "theirs")] {
+            conn.execute(
+                "INSERT INTO service_state (node_id, service_id, state, last_detail, since_ts) \
+                 VALUES (?1, ?2, 'down', 'x', 0)",
+                (node, id),
+            )
+            .unwrap();
+        }
+        drop(conn);
+        crate::db::set_last_alerted(&db, "gone", 12345);
+
+        let live = vec!["kept".to_string()];
+        let removed = crate::db::prune_missing_services(&db, "node-a", &live);
+        assert_eq!(removed, 1, "only this node's deleted service goes");
+
+        let names: Vec<String> = crate::db::down_services(&db)
+            .unwrap()
+            .into_iter()
+            .map(|(n, id, _)| format!("{n}/{id}"))
+            .collect();
+        assert!(names.contains(&"node-a/kept".to_string()), "{names:?}");
+        assert!(!names.iter().any(|x| x.ends_with("/gone")), "the deleted row must be gone: {names:?}");
+        assert!(
+            names.contains(&"other/theirs".to_string()),
+            "another node's rows are never judged against this config: {names:?}"
+        );
+        assert_eq!(crate::db::last_alerted(&db, "gone"), None, "the stamp goes with the row");
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// The same service failing on two machines is two outages, not one.
+    ///
+    /// Broken until 0.7.8: the digest grouped by device and de-duplicated names, so a service down
+    /// on both machines produced a body listing one name under a title counting two.
+    #[test]
+    fn the_same_service_on_two_machines_counts_twice() {
+        let mk = |device: &str| Event {
+            title: "🔴 docker is down".into(),
+            head: String::new(),
+            message: format!("not running\n🖥️ {device}\n🕐 22:18"),
+            priority: PRIORITY_OUTAGE,
+            tags: vec!["docker-down".into(), "rotating_light".into()],
+            click: String::new(),
+        };
+        let mut d = Digest::new();
+        d.add(mk("Workshop"));
+        d.add(mk("Laptop"));
+        let out = d.drain();
+        assert_eq!(out.len(), 1);
+        assert!(out[0].title.contains("2 services down"), "{}", out[0].title);
+        assert!(out[0].message.contains("Workshop"), "{}", out[0].message);
+        assert!(out[0].message.contains("Laptop"), "{}", out[0].message);
+
+        // The defect proper: the device line can carry the emoji presentation selector (U+FE0F),
+        // as the repeat alerts and the pause cards write it, and the plain `🖥 ` prefix does not
+        // match it. The device then comes back empty and the outage degrades to a nameless bullet,
+        // which is what made a burst look like it counted more than it showed.
+        let mk_emoji = |device: &str| Event {
+            title: "🔴 9router is still down".into(),
+            head: String::new(),
+            message: format!("connection refused\n🖥️ {device}\n🕐 02:49"),
+            priority: PRIORITY_OUTAGE,
+            tags: vec!["9router-down".into(), "rotating_light".into()],
+            click: String::new(),
+        };
+        let mut d2 = Digest::new();
+        d2.add(mk_emoji("debian-box"));
+        d2.add(mk("debian-box"));
+        let out2 = d2.drain();
+        assert!(
+            !out2[0].message.contains("• "),
+            "an emoji-prefixed device must still group: {}",
+            out2[0].message
+        );
+        assert!(
+            out2[0].message.contains("🖥  debian-box"),
+            "both outages belong under one machine heading: {}",
+            out2[0].message
+        );
     }
 
     /// The name on an alert is the one the operator chose in Settings.
