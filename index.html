@@ -2216,6 +2216,7 @@
               <button class="svc-opt" type="button" data-min="360">6 hours</button>
               <button class="svc-opt" type="button" data-min="720">12 hours</button>
               <button class="svc-opt" type="button" data-min="1440">24 hours</button>
+              <button class="svc-opt" type="button" data-min="-1">Until I resume</button>
             </div>
           </div>
           <div class="svc-picker node-picker" id="node-picker">
@@ -4299,6 +4300,11 @@
       function paintPause(untilTs) {
         const label = document.getElementById('pause-label');
         if (!label) return;
+        // -1 is the indefinite sentinel: no countdown, because there is nothing to count down to.
+        if (untilTs === -1) {
+          label.textContent = 'Paused · indefinitely';
+          return;
+        }
         if (!untilTs || untilTs * 1000 <= Date.now()) {
           label.textContent = 'Pause';
           return;
@@ -4320,7 +4326,9 @@
       document.querySelectorAll('#pause-menu .svc-opt').forEach((b) => {
         b.addEventListener('click', () => {
           document.getElementById('pause-menu').hidden = true;
-          setPause(parseInt(b.dataset.min, 10) || 0);
+          // `|| 0` would turn -1 into 0 and silently mean "resume", so the parse is explicit.
+          const mins = parseInt(b.dataset.min, 10);
+          setPause(Number.isFinite(mins) ? mins : 0);
         });
       });
       // The same capture-phase dismissal the other pickers use, so the tap that closes the menu also

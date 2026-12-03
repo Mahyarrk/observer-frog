@@ -53,6 +53,7 @@ Download the file for your platform from the [releases page](https://github.com/
 |---|---|
 | Linux x86-64 | `of-linux-x86_64` |
 | macOS on Apple silicon | `of-macos-arm64` |
+| Windows x86-64 | `of-windows-x86_64.exe` |
 
 The Linux build is statically linked, so it needs no glibc, no libraries and no runtime. Copy it
 somewhere durable and run it once:
@@ -67,6 +68,31 @@ mv of-linux-x86_64 ~/.local/bin/observer-frog
 A first run with no config serves `http://127.0.0.1:8770/` and writes a default config so there is
 something to edit. CPU, memory, disk and uptime appear immediately and you start with no services,
 which is a working install, not an empty one.
+
+#### On Windows
+
+The Windows binary is unsigned, so SmartScreen warns the first time you run it. Click **More info**,
+then **Run anyway**; that is expected, not a damaged download.
+
+```powershell
+mkdir "$env:LOCALAPPDATA\Programs\observer-frog" -Force
+Move-Item of-windows-x86_64.exe "$env:LOCALAPPDATA\Programs\observer-frog\observer-frog.exe"
+& "$env:LOCALAPPDATA\Programs\observer-frog\observer-frog.exe"
+
+# then, so it comes back on its own:
+& "$env:LOCALAPPDATA\Programs\observer-frog\observer-frog.exe" install
+```
+
+`install` registers a **logon task**, which starts the service when you sign in and stops it when you
+sign out. It runs at your own privilege: the catalog does not need elevation, so the task does not take
+it. It also opens the dashboard ports in Windows Firewall across every network profile, because Windows
+classifies a new Wi-Fi network as `Public` and a rule scoped to Private would never apply.
+
+That has a consequence worth stating plainly: **a machine that is signed out is not reporting**, and its
+head will say so. If the machine is a tail, pause that node on the head rather than expecting silence,
+or use the indefinite pause so it stops alerting until you resume it.
+
+Config lives in `%APPDATA%\observer-frog`, state and the database in `%LOCALAPPDATA%\observer-frog`.
 
 Then let it start itself:
 
@@ -174,6 +200,10 @@ of that is rebuilt from scratch.
 
 A copy of the binary you placed somewhere yourself, such as `~/.local/bin/observer-frog`, is not
 deleted; the output names the path so you can remove it.
+
+On Windows the same command ends and deletes the scheduled task, removes the firewall rule, and deletes
+the state directory holding the binary, the database and the keys. `--keep-data` behaves as it does
+elsewhere.
 
 ---
 ---
@@ -392,7 +422,26 @@ contains = "my blog"
 ports = "8081"
 ```
 
-#### A push monitor
+#### A scheduled job on Windows
+
+A job with no port reports in the same way a cron job does, with `curl`. Windows has no cron, so a
+Task Scheduler action runs a `.bat` that calls the beat endpoint:
+
+```bat
+@echo off
+curl -s -X POST http://head:8771/api/beat/nightly-backup
+```
+
+Register it once, and the monitor goes stale on its own if the job stops firing:
+
+```powershell
+schtasks /Create /TN "nightly-backup" /TR "C:\scripts\backup.bat" /SC DAILY /ST 03:00 /F
+```
+
+There is no Task Scheduler integration in the product and there will not be one. The `.bat` is the
+whole answer, and it keeps the job's own scheduling out of this program's business.
+
+### A push monitor
 
 For a cron job, a systemd timer, or a script on a machine where nothing can be installed. Nothing is
 dialled. Your job calls a URL when it finishes, and a missing call is the failure:
@@ -425,6 +474,10 @@ Catalog entries leave it unset on purpose. They prove identity by signature, so 
 and two of them answer 401 unauthenticated.
 ---
 ## Pausing alerts
+
+The pause dropdown offers 15 minutes through 24 hours, plus **Until I resume**. A timed pause is stored
+as the moment it ends, so a restart cannot restart the clock. An indefinite pause is a sentinel rather
+than a very distant date, because the card would otherwise draw a countdown of decades.
 
 The header carries a **Pause** menu: 15 minutes up to 24 hours, and Resume.
 

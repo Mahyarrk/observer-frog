@@ -36,6 +36,7 @@ notes = "Nous Research Hermes Agent. /api/health returns {ok, version, displayVe
 
 [[catalog]]
 id = "hermes-desktop"
+os = ["macos"]   # match string is a macOS .app path; the Windows and Linux builds differ
 name = "Hermes Desktop"
 group = "Agents"
 probe = "process"
@@ -58,6 +59,7 @@ notes = "File sync. The health endpoint answers {\"status\": \"OK\"} without a t
 
 [[catalog]]
 id = "v2raya"
+os = ["linux", "macos"]   # no Windows build of the panel
 name = "v2rayA"
 group = "Proxy"
 probe = "http"
@@ -113,6 +115,7 @@ notes = "Game-streaming host (Moonlight). 47984/47989/47990 + 48010; 47990 is th
 
 [[catalog]]
 id = "docker"
+os = ["macos"]   # com.docker.backend is the macOS daemon; Linux runs dockerd, Windows runs another exe
 name = "Docker"
 group = "Containers"
 probe = "process"
@@ -213,6 +216,7 @@ notes = "A TCP handshake is the only proof available; there is no body to sign."
 
 [[catalog]]
 id = "wireguard"
+os = ["linux", "macos"]   # wireguard-go is the userspace daemon; Windows installs a service
 name = "WireGuard"
 group = "Network"
 probe = "process"

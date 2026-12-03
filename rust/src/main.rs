@@ -38,7 +38,8 @@ fn run(args: &[String]) -> i32 {
             return 2;
         }
     };
-    let entries = match catalog::load(None) {
+    // Filtered once, here, so every subcommand that offers a service agrees about what exists.
+    let entries = match catalog::load(None).map(|e| catalog::for_this_platform(&e)) {
         Ok(e) => e,
         Err(e) => {
             eprintln!("config error: {e}");

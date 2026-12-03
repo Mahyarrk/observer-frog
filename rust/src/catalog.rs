@@ -22,6 +22,9 @@ pub struct Entry {
     /// An interface that proves this product is running, for the platforms where it has no process.
     pub iface: String,
     pub notes: String,
+    /// Platforms this entry can exist on. Empty means every platform, which is why no existing
+    /// entry changes behaviour: the field was added without a value, not with a default list.
+    pub os: Vec<String>,
 }
 
 impl Entry {
@@ -121,10 +124,36 @@ fn parse(source: &str, label: &str) -> Result<Vec<Entry>, ConfigError> {
                 .and_then(|v| v.as_str())
                 .unwrap_or("http")
                 .to_string(),
+            os: match r.get("os") {
+                Some(toml::Value::String(s)) => vec![s.to_lowercase()],
+                Some(toml::Value::Array(a)) => a
+                    .iter()
+                    .filter_map(|v| v.as_str())
+                    .map(|s| s.to_lowercase())
+                    .collect(),
+                _ => Vec::new(),
+            },
         });
     }
     entries.sort_by(|a, b| a.group.cmp(&b.group).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())));
     Ok(entries)
+}
+
+impl Entry {
+    /// Does this entry belong on `target_os`? An entry with no `os` belongs everywhere.
+    pub fn runs_on(&self, target_os: &str) -> bool {
+        self.os.is_empty() || self.os.iter().any(|o| o == target_os)
+    }
+}
+
+/// The entries that exist on the running platform, in catalog order.
+///
+/// Every surface that offers a service goes through this rather than the full list: a card for
+/// something the machine cannot run reads "down" forever, which is a lie the dashboard tells every
+/// time it refreshes.
+pub fn for_this_platform(entries: &[Entry]) -> Vec<Entry> {
+    let here = std::env::consts::OS;
+    entries.iter().filter(|e| e.runs_on(here)).cloned().collect()
 }
 
 pub fn by_id<'a>(entries: &'a [Entry], cid: &str) -> Option<&'a Entry> {
@@ -217,6 +246,75 @@ pub fn default_path() -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_missing_os_field_means_everywhere() {
+        let e = Entry {
+            id: "anywhere".into(),
+            name: "Anywhere".into(),
+            group: "Test".into(),
+            probe: "http".into(),
+            default_port: 1,
+            verify_path: String::new(),
+            verify_contains: String::new(),
+            scheme: String::new(),
+            process_match: String::new(),
+            iface: String::new(),
+            notes: String::new(),
+            os: Vec::new(),
+        };
+        // The field was added without a value, not with a default list, so no entry that shipped
+        // before this change can disappear from a platform it used to appear on.
+        for os in ["linux", "macos", "windows", "freebsd"] {
+            assert!(e.runs_on(os), "an untagged entry belongs on {os}");
+        }
+    }
+
+    #[test]
+    fn a_tagged_entry_only_appears_on_its_platforms() {
+        let mut e = Entry {
+            id: "mac-only".into(),
+            name: "Mac Only".into(),
+            group: "Test".into(),
+            probe: "process".into(),
+            default_port: 0,
+            verify_path: String::new(),
+            verify_contains: String::new(),
+            scheme: String::new(),
+            process_match: "Hermes.app/Contents/MacOS/Hermes".into(),
+            iface: String::new(),
+            notes: String::new(),
+            os: vec!["macos".into()],
+        };
+        assert!(e.runs_on("macos"));
+        assert!(!e.runs_on("windows"), "a macOS path must not be offered on Windows");
+        assert!(!e.runs_on("linux"));
+
+        e.os = vec!["linux".into(), "macos".into()];
+        assert!(e.runs_on("linux"));
+        assert!(!e.runs_on("windows"));
+    }
+
+    #[test]
+    fn the_shipped_catalog_offers_something_on_every_platform() {
+        let all = load(None).expect("the embedded catalog parses");
+        // A platform with nothing to add is a broken product, so assert every one we build for has
+        // at least the entries that genuinely run anywhere.
+        for os in ["linux", "macos", "windows"] {
+            let here: Vec<&Entry> = all.iter().filter(|e| e.runs_on(os)).collect();
+            assert!(
+                here.len() >= 10,
+                "{os} would be offered only {} entries, which cannot be right",
+                here.len()
+            );
+        }
+        // And the tags must be doing something: the macOS-only entries are genuinely absent elsewhere.
+        let win: Vec<&Entry> = all.iter().filter(|e| e.runs_on("windows")).collect();
+        assert!(
+            !win.iter().any(|e| e.id == "hermes-desktop"),
+            "the macOS .app path must not be offered on Windows"
+        );
+    }
 
     #[test]
     fn every_http_entry_carries_a_signature() {

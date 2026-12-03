@@ -1137,7 +1137,19 @@ fn route(
                 .filter(|s| !s.is_empty())
                 .unwrap_or_else(|| app.cfg.node_id.clone());
             let minutes = body.get("minutes").and_then(|v| v.as_i64()).unwrap_or(0);
-            if minutes <= 0 {
+            // -1 is "until I say otherwise"; 0 or absent is resume, which is why they are not the
+            // same branch.
+            if minutes == -1 {
+                match db::set_pause(&app.cfg.db_path, &id, db::PAUSE_FOREVER) {
+                    Ok(()) => (
+                        200,
+                        json_ct,
+                        json_bytes(&json!({"ok": true, "id": id, "paused": true, "indefinite": true})),
+                        false,
+                    ),
+                    Err(e) => (500, json_ct, json_bytes(&json!({"ok": false, "error": e})), false),
+                }
+            } else if minutes <= 0 {
                 // Zero or absent means resume now.
                 match db::set_pause(&app.cfg.db_path, &id, 0) {
                     Ok(()) => (200, json_ct, json_bytes(&json!({"ok": true, "id": id, "paused": false})), false),
@@ -1633,7 +1645,7 @@ fn route(
             }
         }
         ("GET" | "HEAD", _) if normalized == "/api/discover/services" => {
-            let entries = crate::catalog::load(None).unwrap_or_default();
+            let entries = crate::catalog::load(None).map(|e| crate::catalog::for_this_platform(&e)).unwrap_or_default();
             let cfg = crate::config::load(Some(&crate::settings::target(&app.cfg)))
                 .unwrap_or_else(|_| app.cfg.clone());
             let monitored: Vec<String> = cfg.services.iter().map(|s| s.id.clone()).collect();
@@ -1661,7 +1673,7 @@ fn route(
             })), false)
         }
         ("GET" | "HEAD", _) if normalized == "/api/catalog" => {
-            let entries = crate::catalog::load(None).unwrap_or_default();
+            let entries = crate::catalog::load(None).map(|e| crate::catalog::for_this_platform(&e)).unwrap_or_default();
             let out: Vec<Value> = entries
                 .iter()
                 .map(|e| json!({
