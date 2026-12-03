@@ -68,7 +68,7 @@ will say so. **The burden of pausing a Windows node is on its operator**, and 0.
 tool for it (see W5).
 
 **Catalog is per platform.** The services offered are the ones that exist on the platform looking at
-them. Hermes is verified on the Miix for Linux, on the Mac for macOS, and on the Surface for Windows;
+them. Hermes is verified on the Linux laptop, on the Mac mini, and on the Surface for Windows;
 a card for something that cannot exist is worse than no card, because it reads "down" forever.
 
 **No Windows-specific services.** Service Control Manager and Defender were considered and dropped.
