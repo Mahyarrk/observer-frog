@@ -44,6 +44,7 @@ Download the file for your platform from [releases](https://github.com/Mahyarrk/
 |---|---|
 | Linux x86-64 | `of-linux-x86_64` |
 | macOS on Apple silicon | `of-macos-arm64` |
+| Windows x86-64 | `of-windows-x86_64.exe` |
 
 Run it once. That writes a default config and serves the dashboard with your host metrics already on
 screen:

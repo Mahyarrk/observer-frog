@@ -814,9 +814,25 @@ pub fn clear_last_alerted(db_path: &Path, service_id: &str) {
 /// Stored as an absolute epoch, never a countdown. A countdown restarts on every reboot, and a pause
 /// that never ends is an alerts-off switch nobody remembers flipping. `id` is either a service id or
 /// the node id, and the two are namespaced so a service called "mac" cannot silence the machine.
+/// The deadline that means "until I say otherwise".
+///
+/// `0` already means resume in three places, so yes/no needed its own value and a far-future
+/// timestamp would render as a nonsense countdown.
+pub const PAUSE_FOREVER: i64 = -1;
+
 pub fn set_pause(db_path: &Path, id: &str, until_ts: i64) -> Result<(), String> {
     let conn = connect(db_path).map_err(|e| e.to_string())?;
     let key = format!("paused:{id}");
+    if until_ts == PAUSE_FOREVER {
+        return conn
+            .execute(
+                "INSERT INTO settings (key, value) VALUES (?1, ?2) \
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                (&key, PAUSE_FOREVER.to_string()),
+            )
+            .map(|_| ())
+            .map_err(|e| e.to_string());
+    }
     if until_ts <= now() {
         conn.execute("DELETE FROM settings WHERE key = ?1", (&key,))
             .map(|_| ())
@@ -841,7 +857,11 @@ pub fn paused_ids(db_path: &Path, at: i64) -> Vec<String> {
     st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
         .map(|rows| {
             rows.flatten()
-                .filter(|(_, v)| v.parse::<i64>().map(|t| t > at).unwrap_or(false))
+                .filter(|(_, v)| {
+                    v.parse::<i64>()
+                        .map(|t| t == PAUSE_FOREVER || t > at)
+                        .unwrap_or(false)
+                })
                 .filter_map(|(k, _)| k.strip_prefix("paused:").map(|s| s.to_string()))
                 .collect()
         })
@@ -854,7 +874,11 @@ pub fn paused_until(db_path: &Path, id: &str) -> Option<i64> {
     let v: String = conn
         .query_row("SELECT value FROM settings WHERE key = ?1", (format!("paused:{id}"),), |r| r.get(0))
         .ok()?;
-    v.parse::<i64>().ok().filter(|t| *t > now())
+    // `None` for an indefinite pause, so the card draws no countdown rather than a date in 1970.
+    v.parse::<i64>()
+        .ok()
+        .filter(|t| *t == PAUSE_FOREVER || *t > now())
+        .filter(|t| *t != PAUSE_FOREVER)
 }
 
 /// Record a beat. Returns the new total, which the route echoes so a script can log it.
@@ -1016,6 +1040,36 @@ mod pause_tests {
         let _ = std::fs::remove_file(&p);
         init(&p).unwrap();
         p
+    }
+
+    #[test]
+    fn an_indefinite_pause_never_expires() {
+        let db = temp_db("inf");
+        set_pause(&db, "svc", PAUSE_FOREVER).unwrap();
+
+        // Paused now, and still paused a year from now: the point of the option.
+        assert_eq!(paused_ids(&db, now()), vec!["svc".to_string()]);
+        assert_eq!(paused_ids(&db, now() + 365 * 86_400), vec!["svc".to_string()]);
+
+        // No countdown to draw, so nothing to show: the card says "indefinitely" instead.
+        assert_eq!(paused_until(&db, "svc"), None);
+
+        // And resume still works, which is what proves -1 is not mistaken for "expired".
+        set_pause(&db, "svc", 0).unwrap();
+        assert!(paused_ids(&db, now()).is_empty());
+        assert_eq!(paused_until(&db, "svc"), None);
+        std::fs::remove_file(&db).ok();
+    }
+
+    #[test]
+    fn zero_still_means_resume_and_not_forever() {
+        let db = temp_db("zero");
+        set_pause(&db, "svc", now() + 600).unwrap();
+        assert_eq!(paused_ids(&db, now()).len(), 1);
+        // 0 is the value three layers already used for "resume now"; -1 must not collide with it.
+        set_pause(&db, "svc", 0).unwrap();
+        assert!(paused_ids(&db, now()).is_empty(), "0 must clear the pause");
+        std::fs::remove_file(&db).ok();
     }
 
     #[test]

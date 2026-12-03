@@ -11,6 +11,17 @@ decisions in this plan exist to keep them cheap later. They are called out where
 
 ---
 
+## Status
+
+| Package | State |
+|---|---|
+| W1 platform field | **done** — field, filter, 4 entries tagged, 3 tests |
+| W2 install / is_installed / uninstall | **code complete, untested on hardware** |
+| W3 host metrics | done in the spike (`sysinfo::Disks`) |
+| W4 probes | need the Surface: docker and wireguard entries |
+| W5 indefinite pause | **done** — `-1` sentinel, 2 tests |
+| W6 documentation | **done** — install, uninstall, `.bat` recipe, unsigned warning |
+
 ## Done when
 
 1. `observer-frog.exe` runs on a clean Windows 11 machine with no Rust toolchain, no Visual Studio and

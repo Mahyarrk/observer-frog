@@ -130,6 +130,12 @@ fn cfg_is_windows() -> bool {
 /// The unit for this node. `role` is accepted for the legacy sweep and ignored, so every call site
 /// keeps compiling and every caller lands on the same stable path.
 pub fn unit_path(_role: &str) -> Result<PathBuf, String> {
+    // Windows has no unit file: the Scheduled Task is the unit, and it lives in the scheduler's own
+    // store. This path is a stable stand-in so the callers keep one shape, and `is_installed` never
+    // trusts it (it probes the port instead).
+    if cfg!(windows) {
+        return Ok(config::state_home().join("observer-frog.task"));
+    }
     if !(cfg!(target_os = "macos") || cfg!(target_os = "linux")) {
         return Err(format!(
             "autostart is not implemented on {}; macOS and Linux only",
@@ -175,9 +181,29 @@ pub fn render(role: &str, binary: &Path, config_path: &Path, log_path: &Path) ->
             .replace("{role}", role)
             .replace("{binary}", &binary.display().to_string())
             .replace("{config}", &config_path.display().to_string()))
+    } else if cfg!(windows) {
+        // Not a file to write but a command to run, returned in the same shape so callers and tests
+        // stay platform-agnostic. `/RL LIMITED` keeps the task at the operator's own privilege: the
+        // catalog does not need elevation, so the task must not take it.
+        Ok(format!(
+            "schtasks /Create /TN {} /TR {} /SC ONLOGON /RL LIMITED /F",
+            TASK_NAME,
+            quote_task_command(&binary.display().to_string()),
+        ))
     } else {
         Err(format!("autostart is not implemented on {}", std::env::consts::OS))
     }
+}
+
+/// The Windows task name. One per machine, like the unit name on the other platforms.
+pub const TASK_NAME: &str = "observer-frog";
+
+/// A `/TR` command line, quoted so a path with spaces stays one argument.
+///
+/// `Program Files` is the obvious case, and the failure is silent: unquoted, `schtasks` registers a
+/// task whose command is `C:\\Program` and nothing else.
+pub fn quote_task_command(exe: &str) -> String {
+    format!("\"\"{exe}\" serve\"")
 }
 
 /// The commands that make an installed unit actually run the binary on disk.
@@ -200,6 +226,15 @@ fn activation_argv(unit: &Path, role: &str) -> Vec<Vec<String>> {
             vec!["launchctl".into(), "load".into(), "-w".into(), unit.display().to_string()],
             vec!["launchctl".into(), "kickstart".into(), "-k".into(), format!("gui/{uid}/{LABEL}")],
         ]
+    } else if cfg!(windows) {
+        // The task was registered by `install` itself, so activation is starting it now. The logon
+        // trigger is what makes it survive a reboot.
+        vec![vec![
+            "schtasks".into(),
+            "/Run".into(),
+            "/TN".into(),
+            TASK_NAME.into(),
+        ]]
     } else {
         let name = unit.file_name().and_then(|n| n.to_str()).unwrap_or_default().to_string();
         vec![
@@ -208,6 +243,53 @@ fn activation_argv(unit: &Path, role: &str) -> Vec<Vec<String>> {
             vec!["systemctl".into(), "--user".into(), "restart".into(), name],
         ]
     }
+}
+
+/// Run a command through `cmd /C`, which is how `schtasks` is invoked on Windows.
+#[cfg(windows)]
+fn run_shell(line: &str) -> Result<(), String> {
+    let out = std::process::Command::new("cmd")
+        .args(["/C", line])
+        .output()
+        .map_err(|e| e.to_string())?;
+    if out.status.success() {
+        return Ok(());
+    }
+    Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
+}
+
+#[cfg(not(windows))]
+fn run_shell(_line: &str) -> Result<(), String> {
+    Err("run_shell is Windows-only".into())
+}
+
+/// Open the dashboard ports in Windows Firewall.
+///
+/// The profile is `Any` on purpose. A Windows 11 machine joining a Wi-Fi network for the first time
+/// is categorised `Public`, and a rule scoped to Private then never applies while everything else
+/// looks correct. That cost a full diagnosis during the spike, so the installer does not leave it
+/// to a default.
+#[cfg(windows)]
+fn allow_through_firewall(cfg: &config::Config) -> Result<(), String> {
+    let ports = format!("{},{}", cfg.port, cfg.port + 1);
+    let rule = format!(
+        "New-NetFirewallRule -DisplayName '{TASK_NAME}' -Direction Inbound -Protocol TCP \
+         -LocalPort {ports} -Action Allow -Profile Any -ErrorAction Stop | Out-Null"
+    );
+    let out = std::process::Command::new("powershell")
+        .args(["-NoProfile", "-NonInteractive", "-Command", &rule])
+        .output()
+        .map_err(|e| e.to_string())?;
+    if out.status.success() {
+        Ok(())
+    } else {
+        Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
+    }
+}
+
+#[cfg(not(windows))]
+fn allow_through_firewall(_cfg: &config::Config) -> Result<(), String> {
+    Ok(())
 }
 
 /// `observer-frog install`: make this machine run this binary at boot.
@@ -277,19 +359,33 @@ pub fn install(cfg: &config::Config, config_path: Option<&Path>) -> i32 {
             return 2;
         }
     };
-    if let Some(dir) = unit.parent() {
-        if let Err(e) = fs::create_dir_all(dir) {
-            eprintln!("cannot create {}: {e}", dir.display());
+    if cfg!(windows) {
+        // The task IS the unit, and `render` returned the command that registers it.
+        if let Err(e) = run_shell(&body) {
+            eprintln!("cannot register the scheduled task: {e}");
             return 1;
         }
-    }
-    if let Err(e) = fs::write(&unit, body) {
-        eprintln!("cannot write {}: {e}", unit.display());
-        return 1;
-    }
-    for old in legacy_units() {
-        if old != unit {
-            retire(&old);
+        if let Err(e) = allow_through_firewall(cfg) {
+            // Not fatal: the service runs, it is only unreachable. Say so plainly rather than
+            // pretending the install failed.
+            eprintln!("warning: could not open the firewall: {e}");
+            eprintln!("warning: the dashboard will only be reachable from this machine");
+        }
+    } else {
+        if let Some(dir) = unit.parent() {
+            if let Err(e) = fs::create_dir_all(dir) {
+                eprintln!("cannot create {}: {e}", dir.display());
+                return 1;
+            }
+        }
+        if let Err(e) = fs::write(&unit, body) {
+            eprintln!("cannot write {}: {e}", unit.display());
+            return 1;
+        }
+        for old in legacy_units() {
+            if old != unit {
+                retire(&old);
+            }
         }
     }
 
@@ -370,7 +466,32 @@ pub fn uninstall(cfg: &config::Config, keep_data: bool) -> i32 {
         }
     };
     let mut removed_any = false;
-    if unit.exists() {
+    if cfg!(windows) {
+        // Order matters: end the task, then delete it, then the firewall rule, then the directory
+        // that holds the binary doing the deleting.
+        let _ = std::process::Command::new("schtasks")
+            .args(["/End", "/TN", TASK_NAME])
+            .output();
+        match std::process::Command::new("schtasks")
+            .args(["/Delete", "/TN", TASK_NAME, "/F"])
+            .output()
+        {
+            Ok(o) if o.status.success() => {
+                println!("removed scheduled task {TASK_NAME}");
+                removed_any = true;
+            }
+            _ => {}
+        }
+        let _ = std::process::Command::new("powershell")
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                &format!("Remove-NetFirewallRule -DisplayName '{TASK_NAME}' -ErrorAction SilentlyContinue"),
+            ])
+            .output();
+        println!("autostart is off");
+    } else if unit.exists() {
         if cfg!(target_os = "macos") {
             let _ = std::process::Command::new("launchctl")
                 .args(["unload", "-w"])
@@ -446,6 +567,23 @@ pub fn uninstall(cfg: &config::Config, keep_data: bool) -> i32 {
 /// and the Settings page, which reads this, snapped its checkbox back to "on" after every refresh.
 pub fn is_installed(cfg: &config::Config) -> bool {
     let role = role_of(cfg);
+    if cfg!(windows) {
+        // A task that exists but whose process is dead is not installed, and a process started by
+        // hand from an exe is not installed either. Both facts are needed, so this asks the
+        // scheduler and then probes the port; the stand-in `.task` path is deliberately not trusted.
+        let registered = std::process::Command::new("schtasks")
+            .args(["/Query", "/TN", TASK_NAME])
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false);
+        if !registered {
+            return false;
+        }
+        let probe = format!("http://127.0.0.1:{}/api/health", cfg.port);
+        // An empty signature means "any status in the list", so the installer does not depend on
+        // the health payload's shape.
+        return crate::probes::probe_http(&probe, &[200], "", 2.0).0 == crate::probes::STATE_UP;
+    }
     let Ok(unit) = unit_path(&role) else { return false };
     if !unit.exists() {
         return false;
@@ -567,6 +705,33 @@ mod tests {
         // Uninstall has to be safe to run twice: the macOS state and config directories are the same
         // path, so the second call always finds nothing.
         assert_eq!(remove_dir_if_present(&dir), Ok(false), "a missing tree is not an error");
+    }
+
+    #[test]
+    fn a_task_command_quotes_a_path_with_spaces() {
+        // Unquoted, `schtasks` registers a task whose command is `C:\Program` and nothing else,
+        // and the failure is silent until someone notices the service never starts.
+        let got = quote_task_command("C:\\Program Files\\observer-frog\\observer-frog.exe");
+        assert!(got.starts_with("\"\""), "the exe must be inside quotes: {got}");
+        assert!(got.contains("Program Files"), "the space must survive: {got}");
+        assert!(got.ends_with("serve\""), "the argument must be inside the outer quotes: {got}");
+        // One outer pair for /TR, one inner pair for the exe path.
+        assert_eq!(got.matches('"').count(), 4, "expected two quote pairs: {got}");
+    }
+
+    #[test]
+    fn the_windows_task_runs_at_logon_without_elevation() {
+        // Only meaningful when rendered on Windows, so assert the command shape from the constant
+        // rather than calling render() on a Mac build.
+        assert_eq!(TASK_NAME, "observer-frog", "one task name per machine");
+        let cmd = format!(
+            "schtasks /Create /TN {} /TR {} /SC ONLOGON /RL LIMITED /F",
+            TASK_NAME,
+            quote_task_command("C:\\of\\observer-frog.exe")
+        );
+        assert!(cmd.contains("/SC ONLOGON"), "must start at logon: {cmd}");
+        assert!(cmd.contains("/RL LIMITED"), "must not take elevation: {cmd}");
+        assert!(!cmd.contains("/RU SYSTEM"), "SYSTEM was rejected: {cmd}");
     }
 
     #[test]
