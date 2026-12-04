@@ -252,6 +252,14 @@ fn activation_argv(unit: &Path, role: &str) -> Vec<Vec<String>> {
 /// No shell: `Command` builds the process argument vector directly, so the exe path and `serve` reach
 /// `schtasks` exactly as written. The previous version wrapped the same text in a `cmd /C` sentence,
 /// and the second round of quoting made `serve` arrive as an unknown option.
+/// The hidden-window launcher for the scheduled task.
+///
+/// One variable name, used consistently: the first version declared `sh` and called `s.Run`, so
+/// Windows Script Host failed with "Object required", the task exited 0, and nothing started at all.
+pub fn hidden_launcher(exe: &str) -> String {
+    format!("Set sh = CreateObject(\"WScript.Shell\")\r\nsh.Run \"\"\"{exe}\"\" serve\", 0, False\r\n")
+}
+
 #[cfg(windows)]
 fn register_task(tr: &str) -> Result<(), String> {
     // Registered through the Task Scheduler cmdlets, then its DACL is widened, and both steps exist
@@ -274,9 +282,20 @@ fn register_task(tr: &str) -> Result<(), String> {
         .map(|(path, _)| path)
         .unwrap_or(tr)
         .replace('\'', "''");
+    // Launched through a hidden-window wrapper. A console binary started at logon gets a Windows
+    // Terminal tab, and no setting on the task suppresses that: `Hidden` hides the task from the
+    // scheduler's own list, not the window. `WshShell.Run(cmd, 0, False)` creates the process with
+    // SW_HIDE, which is the one thing that does.
+    let vbs = match exe.rsplit_once('\\') {
+        Some((dir, _)) => format!("{dir}\\run-hidden.vbs"),
+        None => "run-hidden.vbs".to_string(),
+    };
+    let body = hidden_launcher(&exe);
+    std::fs::write(&vbs, body).map_err(|e| format!("cannot write {vbs}: {e}"))?;
+    let vbs_ps = vbs.replace('\'', "''");
     let script = format!(
         "$ErrorActionPreference = 'Stop'; \
-         $action = New-ScheduledTaskAction -Execute '{exe}' -Argument 'serve'; \
+         $action = New-ScheduledTaskAction -Execute 'wscript.exe' -Argument '//nologo \"{vbs_ps}\"'; \
          $trigger = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME; \
          $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries \
              -DontStopIfGoingOnBatteries -StartWhenAvailable -Hidden; \
@@ -942,6 +961,17 @@ mod tests {
         // They have to be, or an upgrade leaves a second copy racing for the same port.
         assert_ne!(unit_path_of("head").unwrap(), unit_path("head").unwrap());
         assert!(unit_path_of("head").unwrap().to_string_lossy().contains("head"));
+    }
+
+    /// The launcher must define and use the same object name, or WScript fails and nothing starts.
+    #[test]
+    fn the_hidden_launcher_uses_one_object_name() {
+        let s = hidden_launcher("C:\\Program Files\\observer-frog\\observer-frog.exe");
+        assert!(s.contains("Set sh = CreateObject"), "{s}");
+        assert!(s.contains("sh.Run "), "the call must use the declared object: {s}");
+        assert!(!s.contains("s.Run "), "{s}");
+        assert!(s.contains("\"\"\"C:\\Program Files"), "the path is quoted for spaces: {s}");
+        assert!(s.contains(", 0, False"), "hidden window, no wait: {s}");
     }
 
     /// The firewall must open the port the report listener actually binds.
