@@ -310,9 +310,17 @@ fn allow_through_firewall(cfg: &config::Config) -> Result<(), String> {
     // dismissed or declined prompt creates **Block** rules for the executable on the active profile.
     // A block outranks an allow, so the port rule alone is not enough: the service then works on
     // loopback and is unreachable from every other machine, with nothing to show why.
+    // The block rule is per executable path, not per name, and Windows creates one for **each** copy
+    // that listens — including the stable copy in the state directory, which is what the task runs.
+    // Clearing by display name alone missed it, so this removes every block rule whose program path
+    // contains observer-frog, by path.
     let rule = format!(
         "$n = '{TASK_NAME}'; \
-         Get-NetFirewallRule -DisplayName '{TASK_NAME}.exe' -ErrorAction SilentlyContinue | Remove-NetFirewallRule; \
+         Get-NetFirewallRule -Direction Inbound -Action Block -ErrorAction SilentlyContinue | \
+           Get-NetFirewallApplicationFilter -ErrorAction SilentlyContinue | \
+           Where-Object {{ $_.Program -like '*observer-frog*' }} | ForEach-Object {{ \
+             $r = Get-NetFirewallRule -AssociatedNetFirewallApplicationFilter $_ -ErrorAction SilentlyContinue; \
+             if ($r) {{ $r | Remove-NetFirewallRule -ErrorAction SilentlyContinue }} }}; \
          Get-NetFirewallRule -DisplayName $n -ErrorAction SilentlyContinue | Remove-NetFirewallRule; \
          New-NetFirewallRule -DisplayName $n -Direction Inbound -Protocol TCP -LocalPort {ports} \
            -Action Allow -Profile Any -ErrorAction Stop | Out-Null"
@@ -400,21 +408,19 @@ pub fn install(cfg: &config::Config, config_path: Option<&Path>) -> i32 {
             return 2;
         }
     };
+    let mut windows_firewall_pending = false;
     if cfg!(windows) {
         // The task IS the unit. `body` is the `/TR` payload from `render`, and schtasks takes it as
         // one argument, so no shell is involved and nothing has to be quoted twice.
         match register_task(&body) {
-            Ok(()) => println!("registered scheduled task {TASK_NAME}"),
+            Ok(()) => {
+                println!("registered scheduled task {TASK_NAME}");
+                windows_firewall_pending = true;
+            }
             Err(e) => {
                 eprintln!("cannot register the scheduled task: {e}");
                 return 1;
             }
-        }
-        if let Err(e) = allow_through_firewall(cfg) {
-            // Not fatal: the service runs, it is only unreachable. Say so plainly rather than
-            // pretending the install failed.
-            eprintln!("warning: could not open the firewall: {e}");
-            eprintln!("warning: the dashboard will only be reachable from this machine");
         }
     } else {
         if let Some(dir) = unit.parent() {
@@ -464,6 +470,19 @@ pub fn install(cfg: &config::Config, config_path: Option<&Path>) -> i32 {
             // Only the final step decides success: `load` on an already-loaded job returns non-zero
             // on some macOS versions, and that must not be reported as a failed install.
             activated &= o.status.success();
+        }
+    }
+
+    // Windows only, and deliberately *after* the service has started. Windows creates a Block rule
+    // for an executable the first time it listens, so clearing the rule before starting loses a race
+    // that is lost every time. Give the process a moment to bind, then clear and allow.
+    if windows_firewall_pending {
+        std::thread::sleep(std::time::Duration::from_secs(3));
+        if let Err(e) = allow_through_firewall(cfg) {
+            // Not fatal: the service runs, it is only unreachable. Say so rather than pretending the
+            // install failed.
+            eprintln!("warning: could not open the firewall: {e}");
+            eprintln!("warning: the dashboard will only be reachable from this machine");
         }
     }
 
