@@ -533,6 +533,23 @@ pub const DEFAULT_CONFIG: &str = include_str!("../../config.example.toml");
 /// Write `DEFAULT_CONFIG` to `path` if nothing is there. Returns true when it created the file.
 ///
 /// Never overwrites: an existing file is the operator's, including its comments.
+/// Write a fresh config with the operator's choices already in it.
+///
+/// The wizard asks for a port and a bind, so it has to be able to say so. Rewriting the default file
+/// text is the wrong way round; this replaces the two lines that exist in `DEFAULT_CONFIG` and leaves
+/// everything else, comments included, exactly as shipped.
+pub fn write_config_with(path: &Path, port: u16, bind: &str) -> bool {
+    if let Some(parent) = path.parent() {
+        if fs::create_dir_all(parent).is_err() {
+            return false;
+        }
+    }
+    let mut text = DEFAULT_CONFIG.to_string();
+    text = text.replace("port = 8770", &format!("port = {port}"));
+    text = text.replace("bind = \"0.0.0.0\"", &format!("bind = \"{bind}\""));
+    fs::write(path, text).is_ok()
+}
+
 pub fn write_default_if_absent(path: &Path) -> bool {
     if path.exists() {
         return false;
@@ -785,6 +802,24 @@ mod default_tests {
     /// Both defaults drifted: the shipped example bound loopback, so a new machine was invisible to
     /// the phone and to its head until someone opened Settings, and installation was a second command
     /// people forgot. These are the defaults a new install ships with, asserted rather than described.
+    #[test]
+    fn the_wizard_can_write_its_choices_into_the_config() {
+        let dir = std::env::temp_dir().join(format!("of-wizcfg-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.toml");
+        let _ = std::fs::remove_file(&path);
+
+        assert!(write_config_with(&path, 9100, "127.0.0.1"));
+        let cfg = load(Some(&path)).expect("the written file parses");
+        assert_eq!(cfg.port, 9100, "the chosen port must reach the file the service reads");
+        assert_eq!(cfg.bind, "127.0.0.1", "and the chosen bind");
+        // Everything else must survive: the wizard asks two questions, not all of them.
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("# observer-frog configuration"), "the shipped comments stay");
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
     #[test]
     fn a_fresh_config_binds_everywhere_and_serves() {
         let dir = std::env::temp_dir().join(format!("of-defaults-{}", std::process::id()));
