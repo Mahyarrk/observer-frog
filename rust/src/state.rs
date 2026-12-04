@@ -407,7 +407,12 @@ pub fn apply_wave_observed(
     let observed_at = observed_at.unwrap_or(ts);
 
     if rows.is_empty() {
-        log_empty_payload();
+        // The invariant protects against "N services died at once" being inferred from a broken poll.
+        // With nothing configured there is nothing to protect, and a fresh install printed this every
+        // poll interval for ever. Only a machine that watches something can have a broken wave.
+        if !load_states(path, node_id)?.is_empty() {
+            log_empty_payload();
+        }
         return Ok(vec![]);
     }
 
