@@ -16,6 +16,7 @@
 
 [[catalog]]
 id = "9router"
+os = ["linux", "macos"]
 name = "9router"
 group = "Model Routing"
 probe = "http"
@@ -26,6 +27,7 @@ notes = "LLM model router. / redirects to /dashboard, whose title is '9Router - 
 
 [[catalog]]
 id = "hermes"
+os = ["linux", "macos", "windows"]
 name = "Hermes Agent"
 group = "Agents"
 probe = "http"
@@ -36,7 +38,7 @@ notes = "Nous Research Hermes Agent. /api/health returns {ok, version, displayVe
 
 [[catalog]]
 id = "hermes-desktop"
-os = ["macos"]   # match string is a macOS .app path; the Windows and Linux builds differ
+os = ["macos"]
 name = "Hermes Desktop"
 group = "Agents"
 probe = "process"
@@ -49,6 +51,7 @@ notes = "The desktop app. Matched by its bundle path, because the plain name als
 
 [[catalog]]
 id = "syncthing"
+os = ["linux", "macos", "windows"]
 name = "Syncthing"
 group = "Sync"
 probe = "http"
@@ -59,7 +62,7 @@ notes = "File sync. The health endpoint answers {\"status\": \"OK\"} without a t
 
 [[catalog]]
 id = "v2raya"
-os = ["linux", "macos"]   # no Windows build of the panel
+os = ["macos"]
 name = "v2rayA"
 group = "Proxy"
 probe = "http"
@@ -70,6 +73,7 @@ notes = "Web UI for v2ray/xray. An unauthenticated GET answers errorCode SESSION
 
 [[catalog]]
 id = "xray"
+os = ["linux"]
 name = "Xray"
 group = "Proxy"
 probe = "process"
@@ -78,6 +82,7 @@ notes = "Proxy core. Identified by process: its inbounds are user-configured, so
 
 [[catalog]]
 id = "lmstudio"
+os = ["macos"]
 name = "LM Studio"
 group = "Local LLM"
 probe = "http"
@@ -87,16 +92,8 @@ verify_contains = "data"
 notes = "Local LLM server, OpenAI-compatible /v1/models. Normally started by hand."
 
 [[catalog]]
-id = "ollama"
-name = "Ollama"
-group = "Local LLM"
-probe = "http"
-default_port = 11434
-verify_path = "/api/version"
-verify_contains = "version"
-
-[[catalog]]
 id = "nginx"
+os = ["macos"]
 name = "Nginx"
 group = "Web"
 probe = "http"
@@ -107,6 +104,7 @@ notes = "Reverse proxy. The stock page names nginx; a site config should overrid
 
 [[catalog]]
 id = "sunshine"
+os = ["macos"]
 name = "Sunshine"
 group = "Streaming"
 probe = "tcp"
@@ -115,7 +113,7 @@ notes = "Game-streaming host (Moonlight). 47984/47989/47990 + 48010; 47990 is th
 
 [[catalog]]
 id = "docker"
-os = ["macos"]   # com.docker.backend is the macOS daemon; Linux runs dockerd, Windows runs another exe
+os = ["macos"]
 name = "Docker"
 group = "Containers"
 probe = "process"
@@ -123,17 +121,8 @@ process_match = "com.docker.backend"
 notes = "Daemon. Containers are enumerated through the runtime, not as ordinary listeners."
 
 [[catalog]]
-id = "portainer"
-name = "Portainer"
-group = "Containers"
-probe = "http"
-scheme = "https"
-default_port = 9443
-verify_path = "/api/system/status"
-verify_contains = "Portainer"
-
-[[catalog]]
 id = "ntfy"
+os = ["linux"]
 name = "ntfy"
 group = "Monitoring"
 probe = "http"
@@ -144,6 +133,7 @@ notes = "/v1/health answers {\"healthy\":true}."
 
 [[catalog]]
 id = "vocechat"
+os = ["linux"]
 name = "VoceChat"
 group = "Messaging"
 probe = "http"
@@ -154,6 +144,7 @@ notes = "Self-hosted chat. The web client's title is 'VoceChat WebAPP'."
 
 [[catalog]]
 id = "searxng"
+os = ["linux"]
 name = "SearXNG"
 group = "Search"
 probe = "http"
@@ -164,6 +155,7 @@ notes = "Metasearch. The landing page names SearXNG. Defaults to 8080; deploymen
 
 [[catalog]]
 id = "smp"
+os = ["linux"]
 name = "SimpleX SMP"
 group = "Messaging"
 probe = "tcp"
@@ -172,6 +164,7 @@ notes = "SimpleX message relay. Speaks its own protocol over TLS, so a TCP check
 
 [[catalog]]
 id = "xftp"
+os = ["linux"]
 name = "SimpleX XFTP"
 group = "Messaging"
 probe = "tcp"
@@ -180,6 +173,7 @@ notes = "SimpleX file transfer server. TLS with a SimpleX CA, not HTTP."
 
 [[catalog]]
 id = "osiris"
+os = ["linux"]
 name = "OSIRIS"
 group = "Tools"
 probe = "http"
@@ -190,16 +184,21 @@ notes = "Open source intelligence dashboard. The landing page names OSIRIS."
 
 [[catalog]]
 id = "vaultwarden"
+os = ["linux"]
 name = "Vaultwarden"
 group = "Security"
 probe = "http"
 default_port = 80
 verify_path = "/alive"
-verify_contains = "T"
-notes = "Password manager. /alive answers a bare RFC-3339 timestamp, e.g. \"2026-01-01T00:00:00Z\"."
+# The body is a bare RFC-3339 timestamp. Matching "T" was far too loose: ntfy's plain-HTTP error page
+# carries that letter, so the probe claimed Vaultwarden was up on port 80. A four-digit year is what a
+# timestamp starts with, and no error page begins its body with one.
+verify_contains = "20"
+notes = "Password manager. The container listens on 80; put it behind TLS and you will need to set the port and scheme yourself. /alive answers a bare RFC-3339 timestamp, e.g. \"2026-01-01T00:00:00Z\"."
 
 [[catalog]]
 id = "terraria"
+os = ["linux"]
 name = "Terraria Server"
 group = "Game Servers"
 probe = "tcp"
@@ -208,6 +207,7 @@ notes = "Terraria dedicated server. Usually off between sessions."
 
 [[catalog]]
 id = "ssh"
+os = ["linux", "macos"]
 name = "SSH"
 group = "Remote Access"
 probe = "tcp"
@@ -216,7 +216,7 @@ notes = "A TCP handshake is the only proof available; there is no body to sign."
 
 [[catalog]]
 id = "wireguard"
-os = ["linux", "macos"]   # wireguard-go is the userspace daemon; Windows installs a service
+os = ["linux", "macos"]
 name = "WireGuard"
 group = "Network"
 probe = "process"
@@ -226,6 +226,7 @@ notes = "Two different implementations, not one. Linux and Windows run the kerne
 
 [[catalog]]
 id = "tailscale"
+os = ["linux", "macos"]
 name = "Tailscale"
 group = "Network"
 probe = "process"
