@@ -102,7 +102,8 @@ alone, because that file is the install media: you came to it to install, and yo
 later to install again.
 
 `install` registers a **logon task**, which starts the service when you sign in and stops it when you
-sign out. It is registered through the Task Scheduler cmdlets rather than `schtasks /Create`, because
+sign out. It starts through a hidden launcher, so no console or terminal window appears at logon: the
+tray icon is the only sign it is running. It is registered through the Task Scheduler cmdlets rather than `schtasks /Create`, because
 the cmdlets grant the authoring user full control of the task and `schtasks` grants read and execute
 only. That difference is the whole autostart switch: with a read-only task, disabling it from the
 dashboard failed with `Access is denied`, because the service is not the task's author.
@@ -522,7 +523,9 @@ than a very distant date, because the card would otherwise draw a countdown of d
 
 The header carries a **Pause** menu: 15 minutes up to 24 hours, and Resume.
 
-A pause silences messages. It does not stop the probes, because the samples are what prove the machine
+A pause silences messages. Pausing a machine covers every service on it, which is the reboot case;
+pausing one service covers that service alone, and it matches the id exactly, so `syncthing` does not
+silence `syncthing-8385`. It does not stop the probes, because the samples are what prove the machine
 came back. A service that fails during a pause still shows `down` on the card, and if the window closes
 while it is still down you get one message saying so, which is what stops a planned reboot from hiding
 a real outage.
@@ -1084,7 +1087,7 @@ logging. Any future channel that puts a secret in a URL must do the same.
 ## Testing
 
 ```bash
-cd rust && cargo test        # 257 tests
+cd rust && cargo test        # 275 tests
 ```
 
 Every rule in the invariants table has a test named after it. One test does not check behaviour at all:
@@ -1350,7 +1353,8 @@ ticking ten services to do it is the reason people switch alerting off.
 
 ### W4. Re-alerting while down
 
-A service down at midnight and still down at nine delivered one message. It now repeats.
+A service down at midnight and still down at nine delivered one message. It now repeats, and the
+bookkeeping is per machine, so two hosts watching the same service each keep their own clock.
 
 - **Interval: 6 hours**, from the last message sent rather than from the transition, so a restart in
   the middle does not fire six messages at once.
