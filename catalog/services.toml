@@ -57,7 +57,7 @@ group = "Sync"
 probe = "http"
 default_port = 8384
 verify_path = "/rest/noauth/health"
-verify_contains = "OK"
+verify_contains = "x-syncthing-id"
 notes = "File sync. The health endpoint answers {\"status\": \"OK\"} without a token."
 
 [[catalog]]
@@ -88,7 +88,7 @@ group = "Local LLM"
 probe = "http"
 default_port = 1234
 verify_path = "/v1/models"
-verify_contains = "data"
+verify_contains = "\"object\":\"list\""
 notes = "Local LLM server, OpenAI-compatible /v1/models. Normally started by hand."
 
 [[catalog]]
@@ -128,7 +128,7 @@ group = "Monitoring"
 probe = "http"
 default_port = 80
 verify_path = "/v1/health"
-verify_contains = "healthy"
+verify_contains = '"healthy":true'
 notes = "/v1/health answers {\"healthy\":true}."
 
 [[catalog]]
@@ -189,11 +189,11 @@ name = "Vaultwarden"
 group = "Security"
 probe = "http"
 default_port = 80
-verify_path = "/alive"
+verify_path = "/api/config"
 # The body is a bare RFC-3339 timestamp. Matching "T" was far too loose: ntfy's plain-HTTP error page
 # carries that letter, so the probe claimed Vaultwarden was up on port 80. A four-digit year is what a
 # timestamp starts with, and no error page begins its body with one.
-verify_contains = "20"
+verify_contains = "bitwarden"
 notes = "Password manager. The container listens on 80; put it behind TLS and you will need to set the port and scheme yourself. /alive answers a bare RFC-3339 timestamp, e.g. \"2026-01-01T00:00:00Z\"."
 
 [[catalog]]
