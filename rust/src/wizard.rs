@@ -144,6 +144,17 @@ pub fn run() -> i32 {
     }
 }
 
+/// Open a URL in the default browser.
+///
+/// `egui::Context::open_url` only records a request in the frame output; eframe does not act on it
+/// without its optional browser integration, so the wizard appeared to do nothing when Finish was
+/// clicked with the box ticked. Shelling out to the OS opener is the reliable route on Windows.
+fn open_in_browser(url: &str) {
+    let _ = std::process::Command::new("cmd")
+        .args(["/C", "start", "", url])
+        .spawn();
+}
+
 struct Wizard {
     page: Page,
     plan: Plan,
@@ -303,7 +314,7 @@ impl eframe::App for Wizard {
                                 {
                                     if self.open_dashboard {
                                         if let Some(url) = self.opened_url.clone() {
-                                            ctx.open_url(egui::OpenUrl::new_tab(url));
+                                            open_in_browser(&url);
                                         }
                                     }
                                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
