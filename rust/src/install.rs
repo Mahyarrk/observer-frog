@@ -199,7 +199,13 @@ pub const TASK_NAME: &str = "observer-frog";
 /// `Program Files` is the obvious case, and the failure is silent: unquoted, `schtasks` registers a
 /// task whose command is `C:\\Program` and nothing else.
 pub fn quote_task_command(exe: &str) -> String {
-    format!("\"\"{exe}\" serve\"")
+    // `"<exe>" serve`: one pair of quotes around the path, then the argument.
+    //
+    // This was `""<exe>" serve"` — a doubled opening quote — and it produced a task Windows accepted
+    // but could not run: `Task To Run` read `"" C:\...\observer-frog.exe" serve"`, the task sat in
+    // Queued for ever, and nothing ever listened. A test asserted four quote characters and passed the
+    // broken string, which is why nobody noticed until it ran on real Windows.
+    format!("\"{exe}\" serve")
 }
 
 /// The commands that make an installed unit actually run the binary on disk.
@@ -251,7 +257,18 @@ fn register_task(tr: &str) -> Result<(), String> {
     run_cmd(
         "schtasks",
         &["/Create", "/TN", TASK_NAME, "/TR", tr, "/SC", "ONLOGON", "/RL", "LIMITED", "/F"],
-    )
+    )?;
+    // `schtasks /Create` sets both battery conditions to true, so on a laptop running on its own
+    // battery the task is created, reports success, and never runs. A monitoring tool that only
+    // works on mains power is not a monitoring tool, and the failure is invisible: the task sits at
+    // "Queued" with no error anywhere.
+    let script = format!(
+        "$s = Get-ScheduledTask -TaskName '{TASK_NAME}' -ErrorAction Stop; \
+         $s.Settings.DisallowStartIfOnBatteries = $false; \
+         $s.Settings.StopIfGoingOnBatteries = $false; \
+         Set-ScheduledTask -TaskName '{TASK_NAME}' -Settings $s.Settings | Out-Null"
+    );
+    run_cmd("powershell", &["-NoProfile", "-NonInteractive", "-Command", &script])
 }
 
 #[cfg(not(windows))]
@@ -289,9 +306,16 @@ fn run_cmd(program: &str, args: &[&str]) -> Result<(), String> {
 #[cfg(windows)]
 fn allow_through_firewall(cfg: &config::Config) -> Result<(), String> {
     let ports = format!("{},{}", cfg.port, cfg.port + 1);
+    // Windows asks "allow this app through the firewall?" the first time a program listens, and a
+    // dismissed or declined prompt creates **Block** rules for the executable on the active profile.
+    // A block outranks an allow, so the port rule alone is not enough: the service then works on
+    // loopback and is unreachable from every other machine, with nothing to show why.
     let rule = format!(
-        "New-NetFirewallRule -DisplayName '{TASK_NAME}' -Direction Inbound -Protocol TCP \
-         -LocalPort {ports} -Action Allow -Profile Any -ErrorAction Stop | Out-Null"
+        "$n = '{TASK_NAME}'; \
+         Get-NetFirewallRule -DisplayName '{TASK_NAME}.exe' -ErrorAction SilentlyContinue | Remove-NetFirewallRule; \
+         Get-NetFirewallRule -DisplayName $n -ErrorAction SilentlyContinue | Remove-NetFirewallRule; \
+         New-NetFirewallRule -DisplayName $n -Direction Inbound -Protocol TCP -LocalPort {ports} \
+           -Action Allow -Profile Any -ErrorAction Stop | Out-Null"
     );
     let out = std::process::Command::new("powershell")
         .args(["-NoProfile", "-NonInteractive", "-Command", &rule])
@@ -451,6 +475,11 @@ pub fn install(cfg: &config::Config, config_path: Option<&Path>) -> i32 {
             "  {}",
             if activated { "loaded and set to start at login" } else { "written; loading it failed, run: launchctl load -w <the path above>" }
         );
+    } else if cfg!(windows) {
+        println!(
+            "  {}",
+            if activated { "registered to start when you sign in" } else { "written; starting it failed, run: schtasks /Run /TN observer-frog" }
+        );
     } else {
         println!(
             "  {}",
@@ -461,6 +490,8 @@ pub fn install(cfg: &config::Config, config_path: Option<&Path>) -> i32 {
     println!("  autostart is on; `uninstall` removes it");
     if cfg!(target_os = "macos") {
         println!("  the service runs the copy above: re-run `install` after a rebuild, then restart it");
+    } else if cfg!(windows) {
+        println!("  the service runs the copy above: re-run `install` after a rebuild, then it starts again");
     } else {
         println!("  the service runs the copy above: re-run `install` after a rebuild, then `systemctl --user restart`");
     }
@@ -773,11 +804,17 @@ mod tests {
         // Unquoted, `schtasks` registers a task whose command is `C:\Program` and nothing else,
         // and the failure is silent until someone notices the service never starts.
         let got = quote_task_command("C:\\Program Files\\observer-frog\\observer-frog.exe");
-        assert!(got.starts_with("\"\""), "the exe must be inside quotes: {got}");
-        assert!(got.contains("Program Files"), "the space must survive: {got}");
-        assert!(got.ends_with("serve\""), "the argument must be inside the outer quotes: {got}");
-        // One outer pair for /TR, one inner pair for the exe path.
-        assert_eq!(got.matches('"').count(), 4, "expected two quote pairs: {got}");
+        // The exact shape, asserted whole. Counting quote characters passed a string with a doubled
+        // opening quote, which Windows accepted and then could not run.
+        assert_eq!(
+            got,
+            "\"C:\\Program Files\\observer-frog\\observer-frog.exe\" serve",
+            "the path is quoted once, then the argument"
+        );
+        assert!(!got.starts_with("\"\""), "a doubled opening quote makes the task unrunnable: {got}");
+        assert_eq!(got.matches('"').count(), 2, "exactly one pair, around the path: {got}");
+        // The path must survive as one token when the quotes are stripped.
+        assert!(got.trim_matches('"').starts_with("C:\\Program Files"), "the space survives: {got}");
     }
 
     #[test]
