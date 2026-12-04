@@ -33,8 +33,10 @@ const READ_CAP: usize = BACKUP_MAX_BODY;
 /// Longest request line or header line accepted. Without a bound, one socket can grow a `String`
 /// until the process dies, and every listener here is reachable from the LAN.
 const MAX_LINE: u64 = 8192;
-/// Most headers accepted on one request, for the same reason.
+/// Most header lines accepted on one request, for the same reason.
 const MAX_HEADERS: usize = 64;
+/// How long a connection may sit idle before it is dropped. A slow request is not a request.
+const CONN_TIMEOUT_S: u64 = 15;
 
 fn now() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
@@ -779,8 +781,12 @@ fn handle<S: Read + Write>(mut stream: S, app: Arc<App>, conn: ConnMeta) {
         let raw_path = parts.next().unwrap_or("/").to_string();
 
         let mut headers: HashMap<String, String> = HashMap::new();
+        // Count wire lines, not map entries: repeating one header name replaces its value and leaves
+        // the map the same size, so a length check read unlimited lines.
+        let mut header_lines = 0usize;
         loop {
-            if headers.len() >= MAX_HEADERS {
+            header_lines += 1;
+            if header_lines > MAX_HEADERS {
                 return;
             }
             let mut h = String::new();
@@ -2356,6 +2362,11 @@ pub fn listen(
     std::thread::spawn(move || {
         for stream in listener.incoming() {
             let Ok(stream) = stream else { break };
+            // A peer that connects and then sends nothing, or one byte and then nothing, used to pin
+            // a thread for ever. Both listeners are LAN-reachable, so that is a thread leak anyone
+            // on the network can open. `MAX_LINE` bounds allocation; this bounds time.
+            let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(CONN_TIMEOUT_S)));
+            let _ = stream.set_write_timeout(Some(std::time::Duration::from_secs(CONN_TIMEOUT_S)));
             // The peer address comes from the socket, captured before TLS wraps it and the HTTP
             // parser takes the stream. Anything read from a header later is client-supplied.
             let peer = stream.peer_addr().ok();

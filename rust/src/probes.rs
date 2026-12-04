@@ -1,4 +1,4 @@
-//! Probe engine: five kinds, one result triple, honest `unavailable`.
+//! Probe engine: six kinds, one result triple, honest `unavailable`.
 //!
 //! Result is always `(state, detail, latency_ms)` where state is one of
 //! `up` / `degraded` / `down` / `unavailable`. `unavailable` means "this machine cannot answer

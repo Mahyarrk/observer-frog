@@ -4035,7 +4035,7 @@
       async function loadSettings() {
         let d;
         try {
-          d = await (await fetch('api/settings', { cache: 'no-store' })).json();
+          d = await api('api/settings');
         } catch (_) { return; }
         if (!d || !d.ok) return;
         const set = (id, v) => { const el = document.getElementById(id); if (el) el.textContent = v ?? '—'; };
@@ -4108,7 +4108,7 @@
         const box = document.getElementById('set-services');
         if (!box) return;
         let d;
-        try { d = await (await fetch('api/services', { cache: 'no-store' })).json(); } catch (_) { return; }
+        d = await api('api/services');
         if (!d || !d.ok) return;
         monitoredIds = d.ids || [];
         // Called on a timer, so rebuild only when the set of services changed — otherwise the
@@ -4207,7 +4207,7 @@
       // The add flow: three buckets, each item carrying the evidence for its bucket.
       async function loadCandidates() {
         let d;
-        try { d = await (await fetch('api/discover/services', { cache: 'no-store' })).json(); } catch (_) { return; }
+        d = await api('api/discover/services');
         if (!d || !d.ok) return;
         const note = document.getElementById('set-add-note');
         const paint = (boxId, items, action, onClick, muted) => {
@@ -4543,7 +4543,7 @@
         try {
           // Every catalog entry, always. The picker marks the ones already monitored rather than
           // filtering them out, so the same list is both "what can I add" and "what do I run".
-          const cat = await (await fetch('api/catalog', { cache: 'no-store' })).json();
+          const cat = await api('api/catalog');
           // Alphabetical by name, not grouped: the list is long enough that finding one by
           // scanning a group heading is slower than reading down the alphabet.
           catalogEntries = (cat.entries || []).slice()
@@ -5228,7 +5228,7 @@
         const role = document.getElementById('proxy-role-note');
         if (!onBox) return;
         let d = {};
-        try { d = await (await fetch('api/settings', { cache: 'no-store' })).json(); } catch (_) {}
+        d = await api('api/settings');
 
         // The values live on the sinks, so read the first one that carries them: the tab shows one
         // proxy, and the server keeps every route in step with it.
@@ -5309,7 +5309,7 @@
         const note = document.getElementById('notify-role-note');
         if (!host) return;
         let d = {};
-        try { d = await (await fetch('api/settings', { cache: 'no-store' })).json(); } catch (_) {}
+        d = await api('api/settings');
         const isHead = !!d.serve;
         // Head-only: a tail's services are already watched by the head, so a second notifier here
         // would duplicate every message.
@@ -5442,10 +5442,11 @@
         const list = document.getElementById('pair-list');
         if (!list) return;
         if (force) { pairStamp = ''; pairedStamp = ''; }
-        let d;
-        try {
-          d = await (await fetch('api/pair', { cache: 'no-store' })).json();
-        } catch (_) { return; }
+        // Through `api()` rather than a bare fetch: the listing is session-gated, so an expired
+        // session answered 401 and this used to render "no machines are asking to pair" — a lie in
+        // place of the login screen. The helper routes a 401 to sessionExpired().
+        const d = await api('api/pair');
+        if (d && d.needs_login) return;
         const rows = (d && d.requests) || [];
         // Only a head can approve anyone, so the card hides itself on a tail rather than sitting
         // there empty and implying something is broken.
@@ -5700,7 +5701,7 @@
         const el = document.getElementById('tls-current');
         if (!el) return;
         try {
-          const d = await (await fetch('api/settings', { cache: 'no-store' })).json();
+          const d = await api('api/settings');
           el.textContent = d.tls_cert
             ? 'Currently using a stored certificate. Uploading a new pair replaces it.'
             : 'No certificate is installed, so this listener speaks plain HTTP.';
@@ -5825,7 +5826,7 @@
           };
           say('scanning…', false);
           try {
-            const d = await (await fetch('api/heads', { cache: 'no-store' })).json();
+            const d = await api('api/heads');
             if (!box) return;
             // No head found is the normal state on a one-machine network, but on a machine that
             // is looking for one it means nothing answered, so it reads as a problem.

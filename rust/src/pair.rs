@@ -69,14 +69,30 @@ pub fn request(db_path: &Path, node_id: &str, name: &str, token: &str, address: 
     if node_id.trim().is_empty() {
         return Err("a pairing request needs the node's id".into());
     }
+    // The endpoint is public by design, so the waiting list needs a ceiling: distinct node ids would
+    // otherwise stack rows without limit and the head would carry them for ever.
+    const MAX_PENDING: i64 = 32;
     let digest = crate::ingest::token_digest(token);
     let conn = db::connect(db_path).map_err(|e| e.to_string())?;
+    let waiting: i64 = conn
+        .query_row("SELECT COUNT(*) FROM pair_requests WHERE status = 'pending'", [], |r| r.get(0))
+        .unwrap_or(0);
+    if waiting >= MAX_PENDING {
+        return Err("too many pairing requests are already waiting; approve or reject one first".into());
+    }
     conn.execute("DELETE FROM pair_requests WHERE node_id = ?1 AND status = 'pending'", [node_id])
         .map_err(|e| e.to_string())?;
     conn.execute(
         "INSERT INTO pair_requests (node_id, name, token_sha256, address, interval_s, requested_ts, status) \
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'pending')",
-        (node_id, name, digest, address, interval_s.max(1), db::now()),
+        (
+            node_id,
+            name,
+            digest,
+            address,
+            interval_s.clamp(crate::silence::MIN_INTERVAL_S, crate::silence::MAX_INTERVAL_S),
+            db::now(),
+        ),
     )
     .map_err(|e| e.to_string())?;
     Ok(())
@@ -474,6 +490,27 @@ mod tests {
         request(&db, "b", "", "same", "192.0.2.2", 30).unwrap();
         let err = approve(&db, pending(&db)[0]["id"].as_i64().unwrap()).unwrap_err();
         assert!(err.contains("already assigned"), "got: {err}");
+    }
+
+    /// The endpoint is public, so the waiting list needs a ceiling.
+    #[test]
+    fn pairing_requests_are_capped() {
+        let db = fresh("cap");
+        for i in 0..32 {
+            request(&db, &format!("node-{i}"), "", &format!("tok-{i}"), "192.0.2.9", 30).unwrap();
+        }
+        let err = request(&db, "one-more", "", "tok-more", "192.0.2.9", 30).unwrap_err();
+        assert!(err.contains("too many"), "got: {err}");
+    }
+
+    /// A report may not dictate an interval the sweeper then multiplies into nonsense.
+    #[test]
+    fn an_absurd_interval_is_clamped() {
+        let db = fresh("interval");
+        request(&db, "big", "", "tok-big", "192.0.2.9", i64::MAX).unwrap();
+        let rows = pending(&db);
+        let got = rows[0]["interval_s"].as_i64().unwrap();
+        assert_eq!(got, crate::silence::MAX_INTERVAL_S);
     }
 
     /// Two machines that both kept the default `local` id cannot share a roster row.

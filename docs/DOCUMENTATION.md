@@ -826,7 +826,7 @@ These are the rules the code is shaped around. If the code and this list disagre
    `--pid=host` and `--net=host` to see real sockets.
 4. **Push over pull.** The head stamps arrival time and every report carries node identity. No sequence
    numbers, no store-and-forward.
-5. **Services are data, not code.** A catalog entry compiles to one of five probe kinds.
+5. **Services are data, not code.** A catalog entry compiles to one of six probe kinds.
 6. **Ports are not identities.** Every `http` entry carries a signature fragment and the parser rejects
    an entry without one.
 7. **Exposure.** Loopback by default, one bearer token per node on ingest, 64 KB body cap, no wildcard
@@ -962,7 +962,7 @@ in the binary at build time.
 |---|---|
 | `main.rs` | CLI dispatch; every subcommand starts here |
 | `config.rs` | TOML to validated structs, and the watcher that reloads on mtime |
-| `probes.rs` | The five probe kinds; every "is it up" answer comes from `run()` |
+| `probes.rs` | The six probe kinds; every "is it up" answer comes from `run()` |
 | `poller.rs` | One wave: process snapshot, bounded concurrency, memory attribution |
 | `state.rs` | The state machine: confirmations, incidents, rollups, transitions |
 | `db.rs` | Schema v13, the migration ladder, retention |
@@ -1121,7 +1121,7 @@ Shipped so far:
 
 | Version | What landed |
 |---|---|
-| 0.1 | One binary, one config, five probe kinds, catalog, PWA dashboard |
+| 0.1 | One binary, one config, five probe kinds (a sixth, `push`, came in 0.7.5), catalog, PWA dashboard |
 | 0.2 | Two machines: head aggregates, tail reports, dual listener |
 | 0.3 | Install and autostart, Settings GUI, service RAM on cards, silence and 413 gates |
 | 0.4 | Role switching as a live setting, pairing with approval, one unit name, discovery |
@@ -1285,8 +1285,9 @@ once, the same discipline the pairing flow already uses, for the same reason. Lo
 regenerating, which for a crontab line is a one-line edit.
 
 **The URL points at the report port, not the dashboard.** A script has no session and must not need
-one. `/api/beat/<id>` is added to `REPORTS_PORT_ROUTES`, which today is exactly
-`["/api/report", "/api/health"]` and is pinned by a count test that must be updated with it.
+one. `/api/beat/<id>` is allowed by the report listener through `REPORTS_PORT_PREFIXES`, alongside
+the exact routes `/api/report` and `/api/health`. A second beat-style route goes in that prefix list,
+not in the exact-route one.
 
 The probe reads no socket and makes no connection. It compares the stored beat timestamp against
 `interval + grace` and returns `up` or `down`. That is the shape of `watchdog.rs`, which is the
