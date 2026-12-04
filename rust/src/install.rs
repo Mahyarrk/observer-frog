@@ -262,6 +262,10 @@ fn register_task(tr: &str) -> Result<(), String> {
     // promise the installer has to keep, so the installer grants the user full control of the task it
     // just created, while it still owns the object.
     //
+    // `-Hidden` matters as much as the DACL: an Interactive-logon task is what puts the tray icon in
+    // the operator's session, and the same session gives a console-subsystem binary a console window.
+    // Without this the service runs with a terminal tab open on the desktop for ever.
+    //
     // The same call also sets the battery conditions. `schtasks /Create` defaults both to true, so on
     // a laptop running on its own battery the task was created, reported success, and never ran.
     let exe = tr
@@ -275,7 +279,7 @@ fn register_task(tr: &str) -> Result<(), String> {
          $action = New-ScheduledTaskAction -Execute '{exe}' -Argument 'serve'; \
          $trigger = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME; \
          $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries \
-             -DontStopIfGoingOnBatteries -StartWhenAvailable; \
+             -DontStopIfGoingOnBatteries -StartWhenAvailable -Hidden; \
          $principal = New-ScheduledTaskPrincipal -UserId $env:USERNAME \
              -LogonType Interactive -RunLevel Limited; \
          Register-ScheduledTask -TaskName '{TASK_NAME}' -Action $action -Trigger $trigger \
