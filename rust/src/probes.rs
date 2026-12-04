@@ -762,6 +762,7 @@ mod tests {
     /// TLS port is a normal machine.
     #[test]
     fn a_real_certificate_reports_a_plausible_expiry() {
+        // TEST-NET-1: a documentation address, never this developer's own head.
         let Some((host, port)) = tls_target("https://192.0.2.1:8770/") else { return };
         if std::net::TcpStream::connect_timeout(
             &format!("{host}:{port}").parse().unwrap(),
