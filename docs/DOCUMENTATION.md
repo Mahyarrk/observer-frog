@@ -102,8 +102,8 @@ alone, because that file is the install media: you came to it to install, and yo
 later to install again.
 
 `install` registers a **logon task**, which starts the service when you sign in and stops it when you
-sign out. It starts through a hidden launcher, so no console or terminal window appears at logon: the
-tray icon is the only sign it is running. It is registered through the Task Scheduler cmdlets rather than `schtasks /Create`, because
+sign out. A hidden launcher starts it, so no console or terminal window appears at logon; the tray
+icon is how you know it is running. It is registered through the Task Scheduler cmdlets rather than `schtasks /Create`, because
 the cmdlets grant the authoring user full control of the task and `schtasks` grants read and execute
 only. That difference is the whole autostart switch: with a read-only task, disabling it from the
 dashboard failed with `Access is denied`, because the service is not the task's author.
@@ -1354,7 +1354,7 @@ ticking ten services to do it is the reason people switch alerting off.
 ### W4. Re-alerting while down
 
 A service down at midnight and still down at nine delivered one message. It now repeats, and the
-bookkeeping is per machine, so two hosts watching the same service each keep their own clock.
+bookkeeping is per machine, so a repeat for one host's `syncthing` does not hold back another's.
 
 - **Interval: 6 hours**, from the last message sent rather than from the transition, so a restart in
   the middle does not fire six messages at once.

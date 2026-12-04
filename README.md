@@ -63,9 +63,9 @@ your phone and your other machines can reach it, and **installs itself to start 
 launch agent on macOS, a user unit on Linux, a logon task on Windows. There is no second command to
 remember.
 
-On Windows the installed service starts silently at logon and shows a frog in the notification area;
-right-click it for **Exit**. Running the exe with no arguments opens an installer with Repair, Upgrade
-and Uninstall when something is already installed.
+On Windows the installed service starts silently at logon and puts a frog in the notification area.
+Right-click it for Exit. Running the exe with no arguments opens an installer, which offers Repair,
+Upgrade and Uninstall once something is installed.
 
 On Linux, one extra step so it starts before anyone logs in:
 
