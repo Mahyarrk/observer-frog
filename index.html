@@ -3228,6 +3228,9 @@
             return '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="5" width="20" height="14" rx="3"></rect><polygon points="10 9 15 12 10 15"></polygon></svg>';
           case 'Sync':
             return '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 7 20 3 16 3"></polyline><path d="M20 12a8 8 0 0 1-8 8 8 8 0 0 1-6.9-4"></path><polyline points="4 17 4 21 8 21"></polyline><path d="M4 12a8 8 0 0 1 8-8 8 8 0 0 1 6.9 4"></path></svg>';
+          case 'Custom':
+            // A tool the operator defined, not a product with a logo: a small tag, not a brand mark.
+            return '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M20.6 13.4 13.4 20.6a2 2 0 0 1-2.8 0L3 13V3h10l7.6 7.6a2 2 0 0 1 0 2.8z"></path><circle cx="7.5" cy="7.5" r="1.5"></circle></svg>';
           case 'Web':
             return '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"></circle><line x1="3" y1="12" x2="21" y2="12"></line><path d="M12 3a14 14 0 0 1 3.5 9 14 14 0 0 1-3.5 9 14 14 0 0 1-3.5-9 14 14 0 0 1 3.5-9z"></path></svg>';
           case 'Core':
@@ -3739,7 +3742,7 @@
                         <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"></polyline></svg>
                       </span>
                       <span class="group-icon">${getGroupIconSvg(groupName)}</span>
-                      <h2 class="group-title">${escapeHtml(groupName)}</h2>
+                      <h2 class="group-title">${escapeHtml(groupName === 'Custom' ? 'Custom Services' : groupName)}</h2>
                     </div>
                     <span class="group-count">${groupUp}/${groupServices.length} UP</span>
                   </div>
@@ -4355,7 +4358,7 @@
         document.getElementById('set-custom-http-fields').hidden = !isHttp;
         document.getElementById('set-custom-push-fields').hidden = isHttp;
         document.getElementById('set-custom-title').textContent =
-          isHttp ? 'Custom HTTP service' : 'Custom push monitor';
+          isHttp ? 'Custom HTTP check' : 'Custom push monitor';
         document.getElementById('set-custom-hint').textContent = isHttp
           ? 'Watches a port you are running something on that the catalog does not know.'
           : 'Watches a job that runs on a schedule and tells us when it finishes.';
@@ -4475,8 +4478,10 @@
         // that has no port at all. Neither is discoverable, since a custom check has no default port
         // and a push monitor has no target, so they only ever appear here.
         for (const c of [
-          { kind: 'http', name: 'Custom HTTP service', hint: 'a port and a path you choose' },
-          { kind: 'push', name: 'Custom push monitor', hint: 'a job that calls us when it runs' },
+          // Short names: the menu is narrow and a two-word label spends its width on the word
+          // "custom", which the group icon already says.
+          { kind: 'http', name: 'HTTP check', hint: 'a port and a path you choose' },
+          { kind: 'push', name: 'Push monitor', hint: 'a job that calls us when it runs' },
         ]) {
           const opt = document.createElement('button');
           opt.className = 'svc-opt svc-opt-custom';
