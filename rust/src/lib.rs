@@ -25,4 +25,6 @@ pub mod state;
 pub mod tail;
 pub mod telegram;
 pub mod telegram_api;
+#[cfg(windows)]
+pub mod tray;
 pub mod watchdog;
