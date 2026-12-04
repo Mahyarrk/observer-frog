@@ -1140,8 +1140,10 @@ Shipped so far:
 | 0.7.7 | Catalog ports match each project's own default; uninstall removes what it installed |
 | 0.7.8 | A fixed 7-day chart with grey for missing hours; silence alerts name the device and time |
 | 0.8.0 | Windows: logon task, firewall rule on every profile, per-platform catalog, indefinite pause, GUI installer |
+| 0.8.1 | A machine pause silences its own services; alert stamps are per machine; TLS upload is staged, not half-applied |
+| 0.8.2 | No window at logon: the task starts through a hidden launcher |
 
-**0.8.0 is the current release.** 264 tests, one source tree, three platforms, three published binaries.
+**0.8.2 is the current release.** 275 tests, one source tree, three platforms, three published binaries.
 It adds Windows: a logon task, a per-platform catalog, an indefinite pause and a GUI installer. The
 plan that produced it is below, under [The 0.8.0 plan](#the-080-plan-kept-for-the-reasoning), kept
 because the reasoning matters more than the changelog line.
