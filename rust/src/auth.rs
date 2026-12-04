@@ -191,11 +191,56 @@ pub fn rotate_secret(db_path: &Path) -> Result<(), String> {
 }
 
 pub fn random_bytes(n: usize) -> Option<Vec<u8>> {
-    use std::io::Read;
-    let mut buf = vec![0u8; n];
-    let mut f = std::fs::File::open("/dev/urandom").ok()?;
-    f.read_exact(&mut buf).ok()?;
-    Some(buf)
+    #[cfg(unix)]
+    {
+        use std::io::Read;
+        let mut buf = vec![0u8; n];
+        let mut f = std::fs::File::open("/dev/urandom").ok()?;
+        f.read_exact(&mut buf).ok()?;
+        return Some(buf);
+    }
+    #[cfg(windows)]
+    {
+        // There is no /dev on Windows, so this returned None, `secret()` could never be created,
+        // `mint()` returned None, and the login route answered "cannot mint a session". The dashboard
+        // was unopenable on Windows while every other route worked.
+        let mut buf = vec![0u8; n];
+        let status = unsafe { bcrypt_random(buf.as_mut_ptr(), n as u32) };
+        if status != 0 {
+            return None;
+        }
+        Some(buf)
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = n;
+        None
+    }
+}
+
+/// `BCryptGenRandom` with the system-preferred generator, declared rather than pulled in as a crate.
+///
+/// Pairing already needed the same call, so this is the second use of one Windows function rather than
+/// a new dependency.
+#[cfg(windows)]
+mod bcrypt_random_impl {
+    #[link(name = "bcrypt")]
+    extern "system" {
+        #[link_name = "BCryptGenRandom"]
+        pub fn gen_random(
+            algorithm: *mut core::ffi::c_void,
+            buffer: *mut u8,
+            len: u32,
+            flags: u32,
+        ) -> i32;
+    }
+}
+
+#[cfg(windows)]
+unsafe fn bcrypt_random(buf: *mut u8, len: u32) -> i32 {
+    /// `BCRYPT_USE_SYSTEM_PREFERRED_RNG`.
+    const FLAG: u32 = 0x0000_0002;
+    bcrypt_random_impl::gen_random(core::ptr::null_mut(), buf, len, FLAG)
 }
 
 // ---------------------------------------------------------------- token

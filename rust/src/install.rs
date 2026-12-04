@@ -497,7 +497,7 @@ pub fn install(cfg: &config::Config, config_path: Option<&Path>) -> i32 {
     } else if cfg!(windows) {
         println!(
             "  {}",
-            if activated { "registered to start when you sign in" } else { "written; starting it failed, run: schtasks /Run /TN observer-frog" }
+            if activated { "running now, and set to start when you sign in" } else { "written; starting it failed, run: schtasks /Run /TN observer-frog" }
         );
     } else {
         println!(
