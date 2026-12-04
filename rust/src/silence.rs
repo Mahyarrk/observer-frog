@@ -25,6 +25,11 @@ use std::path::Path;
 
 /// A node is silent after this many of its own intervals without a report.
 pub const SILENCE_INTERVALS: i64 = 3;
+
+/// Bounds on a node's declared interval. Below a second is a broken report; above an hour the node
+/// would take three hours to be called silent, which is not a watchdog.
+pub const MIN_INTERVAL_S: i64 = 1;
+pub const MAX_INTERVAL_S: i64 = 3600;
 /// Detail text for a swept service.
 pub const SILENT_DETAIL: &str = "node not reporting";
 
@@ -56,8 +61,11 @@ pub fn silent_nodes(path: &Path, now: i64, exclude: &[&str]) -> rusqlite::Result
         if exclude.contains(&n.node_id.as_str()) {
             continue;
         }
-        let interval = n.interval_s.max(1);
-        if now - n.last_seen_ts > interval * SILENCE_INTERVALS {
+        // Saturating: a row written by an older build could hold anything, and an overflow here
+        // panicked the sweeper in debug and wrapped negative in release, which read as "never
+        // silent".
+        let interval = n.interval_s.clamp(MIN_INTERVAL_S, MAX_INTERVAL_S);
+        if now.saturating_sub(n.last_seen_ts) > interval.saturating_mul(SILENCE_INTERVALS) {
             out.push(n);
         }
     }

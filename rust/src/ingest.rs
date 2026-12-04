@@ -117,7 +117,14 @@ pub fn parse(body: &[u8]) -> Result<Report, String> {
         return Err("missing node.id".into());
     }
     let node_name = node.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string();
-    let interval_s = node.get("interval").and_then(|v| v.as_i64()).unwrap_or(0);
+    // A report says how often it will come back, and the silence sweeper multiplies that. A huge
+    // value means the node is never declared silent, so the range is enforced here rather than
+    // trusted.
+    let interval_s = node
+        .get("interval")
+        .and_then(|v| v.as_i64())
+        .unwrap_or(0)
+        .clamp(crate::silence::MIN_INTERVAL_S, crate::silence::MAX_INTERVAL_S);
 
     // `services` absent is a malformed report; present-and-empty is a heartbeat.
     let services = match doc.get("services") {

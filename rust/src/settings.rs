@@ -317,6 +317,13 @@ fn toml_string(v: &str) -> String {
             '\n' => out.push_str("\\n"),
             '\r' => out.push_str("\\r"),
             '\t' => out.push_str("\\t"),
+            '\u{8}' => out.push_str("\\b"),
+            '\u{c}' => out.push_str("\\f"),
+            // TOML forbids the remaining control characters raw, and a JSON body can carry them:
+            // one \u0000 in a name was enough to write a config the loader then refused.
+            c if (c as u32) < 0x20 || c as u32 == 0x7f => {
+                out.push_str(&format!("\\u{:04X}", c as u32))
+            }
             _ => out.push(c),
         }
     }
@@ -575,7 +582,7 @@ pub fn add_custom_service(
         // Loopback, like every shipped entry and every discovered one. A `{host}` placeholder
         // used to be written here and nothing ever substituted it, so a custom check could only
         // ever report "host not found".
-        format!("target = \"http://127.0.0.1:{port}{path_part}\""),
+        format!("target = {}", toml_string(&format!("http://127.0.0.1:{port}{path_part}"))),
         format!("ports = \"{port}\""),
     ];
     if contains.is_empty() {
@@ -593,7 +600,7 @@ pub fn add_custom_service(
     out.push('\n');
     out.push_str(block.trim_end());
     out.push('\n');
-    write(path, &out)?;
+    write_checked(path, &out)?;
     Ok(id)
 }
 
@@ -643,7 +650,7 @@ pub fn add_push_service(
     out.push('\n');
     out.push_str(block.trim_end());
     out.push('\n');
-    write(path, &out)?;
+    write_checked(path, &out)?;
     Ok(id)
 }
 
@@ -744,7 +751,7 @@ pub fn remove_service(path: &Path, id: &str) -> Result<(), String> {
         if !out.ends_with('\n') {
             out.push('\n');
         }
-        return write(path, &out);
+        return write_checked(path, &out);
     }
     Err(format!("no such service {id:?}"))
 }
@@ -803,7 +810,7 @@ pub fn rename_service(path: &Path, id: &str, name: &str) -> Result<String, Strin
                 .unwrap_or(false);
             if is_name {
                 if !name.is_empty() {
-                    out.push(format!("name = {name:?}"));
+                    out.push(format!("name = {}", toml_string(name)));
                 }
                 // Empty name: the line is dropped, restoring the id as the label.
                 continue;
@@ -818,7 +825,7 @@ pub fn rename_service(path: &Path, id: &str, name: &str) -> Result<String, Strin
                     .map(|(k, _)| k.trim() == "id")
                     .unwrap_or(false)
             {
-                out.push(format!("name = {name:?}"));
+                out.push(format!("name = {}", toml_string(name)));
             }
         }
         out.extend(lines[end..].iter().map(|s| s.to_string()));
@@ -827,7 +834,7 @@ pub fn rename_service(path: &Path, id: &str, name: &str) -> Result<String, Strin
         if !joined.ends_with('\n') {
             joined.push('\n');
         }
-        write(path, &joined)?;
+        write_checked(path, &joined)?;
         return Ok(if name.is_empty() { id.to_string() } else { name.to_string() });
     }
     Err(format!("no such service {id:?}"))
@@ -1219,6 +1226,31 @@ mod proxy_roundtrip_tests {
         assert_eq!(s.http_proxy, "192.0.2.10:8080");
         assert_eq!(s.socks_proxy, "192.0.2.10:1080");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A control character reaches these fields through JSON `\u0000` escapes, and TOML forbids
+    /// them raw: one in a name used to write a config the loader then refused.
+    #[test]
+    fn a_control_character_in_a_name_still_parses() {
+        let dir = tempfile::tempdir().unwrap();
+        let f = dir.path().join("c.toml");
+        std::fs::write(&f, "").unwrap();
+        add_custom_service(&f, "bell\u{7}name", 8770, "/api/health", "ok\u{0}end").unwrap();
+        let cfg = crate::config::load(Some(&f)).expect("the block must parse");
+        let svc = cfg.services.iter().find(|s| s.id.starts_with("bell")).expect("present");
+        assert!(svc.name.contains('\u{7}'), "the character survives: {:?}", svc.name);
+    }
+
+    /// The path is interpolated into a URL inside a TOML string, so it needs the same quoting.
+    #[test]
+    fn an_awkward_path_still_parses() {
+        let dir = tempfile::tempdir().unwrap();
+        let f = dir.path().join("c.toml");
+        std::fs::write(&f, "").unwrap();
+        add_custom_service(&f, "Awkward", 8770, "/a\"b\\c", "").unwrap();
+        let cfg = crate::config::load(Some(&f)).expect("the block must parse");
+        let svc = cfg.services.iter().find(|s| s.id == "awkward").expect("present");
+        assert!(svc.target.ends_with("/a\"b\\c"), "{:?}", svc.target);
     }
 
     /// A backslash in a free-text field used to write invalid TOML and take the whole config with it.
