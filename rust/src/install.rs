@@ -329,9 +329,20 @@ fn run_cmd(program: &str, args: &[&str]) -> Result<(), String> {
 /// is categorised `Public`, and a rule scoped to Private then never applies while everything else
 /// looks correct. That cost a full diagnosis during the spike, so the installer does not leave it
 /// to a default.
+/// The ports the firewall rule must open: the dashboard and whatever the report listener binds.
+///
+/// Pure and outside the `cfg(windows)` block so it can be asserted anywhere; the bug it encodes was
+/// that the report port was assumed to be `port + 1`.
+pub fn firewall_ports(cfg: &config::Config) -> String {
+    format!("{},{}", cfg.port, cfg.report_port.unwrap_or(cfg.port + 1))
+}
+
 #[cfg(windows)]
 fn allow_through_firewall(cfg: &config::Config) -> Result<(), String> {
-    let ports = format!("{},{}", cfg.port, cfg.port + 1);
+    // The report listener binds `report_port`, which is its own setting and need not be port+1.
+    // Opening a hardcoded neighbour left every tail firewall-blocked on an install that chose
+    // otherwise, while the dashboard answered and looked healthy.
+    let ports = firewall_ports(cfg);
     // Windows asks "allow this app through the firewall?" the first time a program listens, and a
     // dismissed or declined prompt creates **Block** rules for the executable on the active profile.
     // A block outranks an allow, so the port rule alone is not enough: the service then works on
@@ -931,6 +942,20 @@ mod tests {
         // They have to be, or an upgrade leaves a second copy racing for the same port.
         assert_ne!(unit_path_of("head").unwrap(), unit_path("head").unwrap());
         assert!(unit_path_of("head").unwrap().to_string_lossy().contains("head"));
+    }
+
+    /// The firewall must open the port the report listener actually binds.
+    #[test]
+    fn the_firewall_opens_the_configured_report_port() {
+        let dir = tempfile::tempdir().unwrap();
+        let f = dir.path().join("c.toml");
+        std::fs::write(&f, "[serve]\nport = 8770\nreport_port = 9000\n").unwrap();
+        let cfg = config::load(Some(&f)).unwrap();
+        assert_eq!(firewall_ports(&cfg), "8770,9000", "the configured report port, not port+1");
+
+        std::fs::write(&f, "[serve]\nport = 8770\n").unwrap();
+        let cfg = config::load(Some(&f)).unwrap();
+        assert!(firewall_ports(&cfg).ends_with(",8771"), "the default neighbour when none is set");
     }
 
     #[test]

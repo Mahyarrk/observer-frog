@@ -328,13 +328,17 @@ pub fn run(cfg: Config, config_path: Option<PathBuf>, tls: Option<(PathBuf, Path
 
                 let elapsed = started.elapsed().as_secs_f64();
                 let budget = interval as f64 * poller::WAVE_BUDGET_FRACTION;
-                if elapsed > budget {
+                let overran = elapsed > budget;
+                if overran {
                     app.dropped.fetch_add(1, Ordering::Relaxed);
                     log_line(&format!(
-                        "wave took {elapsed:.1}s (budget {budget:.1}s): dropping this tick"
+                        "wave took {elapsed:.1}s (budget {budget:.1}s): skipping the next tick"
                     ));
                 }
-                let sleep_for = (interval as f64 - elapsed).max(0.0);
+                // An over-running wave used to sleep `interval - elapsed` = 0 and start again at
+                // once, so the message claimed a drop that never happened and a struggling box ran
+                // flat out. A full interval is what "skip the next tick" means.
+                let sleep_for = if overran { interval as f64 } else { (interval as f64 - elapsed).max(0.0) };
                 // Sleep in small slices so a stop request is honoured promptly.
                 let mut left = sleep_for;
                 while left > 0.0 && !halt.load(Ordering::SeqCst) {

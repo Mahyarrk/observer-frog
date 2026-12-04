@@ -186,6 +186,13 @@ fn secret(db_path: &Path) -> Option<Vec<u8>> {
 
 /// Rotate the signing key. Every cookie issued before now stops verifying.
 pub fn rotate_secret(db_path: &Path) -> Result<(), String> {
+    // `secret()` prefers the environment, so rotating the database key changes nothing while
+    // OF_SESSION_KEY is set and every old cookie keeps validating. Say so instead of pretending.
+    if std::env::var("OF_SESSION_KEY").map(|v| !v.trim().is_empty()).unwrap_or(false) {
+        eprintln!(
+            "warning: OF_SESSION_KEY is set, so rotating the stored key will not invalidate any session"
+        );
+    }
     let bytes = random_bytes(32).ok_or_else(|| "cannot read random bytes".to_string())?;
     put(db_path, KEY_SECRET, &hex(&bytes))
 }

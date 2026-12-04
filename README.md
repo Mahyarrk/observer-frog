@@ -15,8 +15,10 @@ answer". If the narrow question is yours, this is one file to install.
 
 ## What it does
 
-Each service is checked by whichever of five probe types fits it: HTTP with a signature phrase, a TCP
-connect, a host process, a Docker container, or an independent WireGuard interface. A check has to
+Each service is checked by whichever probe fits it: HTTP with a signature phrase, a TCP connect, a
+host process, a file's age or a field inside a JSON file, or a pushed heartbeat from a job that has no
+port. A service can also name a network interface, which is how a kernel-side WireGuard tunnel is
+seen. A check has to
 prove identity, not just that something answered on a port, so an HTTP probe can require a phrase in
 the response and a status code you choose.
 

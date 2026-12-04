@@ -30,6 +30,12 @@ pub const BACKUP_MAX_BODY: usize = 64 * 1024 * 1024;
 
 const READ_CAP: usize = BACKUP_MAX_BODY;
 
+/// Longest request line or header line accepted. Without a bound, one socket can grow a `String`
+/// until the process dies, and every listener here is reachable from the LAN.
+const MAX_LINE: u64 = 8192;
+/// Most headers accepted on one request, for the same reason.
+const MAX_HEADERS: usize = 64;
+
 fn now() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
 }
@@ -668,6 +674,19 @@ pub fn is_public(normalized: &str) -> bool {
     PUBLIC_ROUTES.contains(&normalized)
 }
 
+/// Whether this request may skip the session gate.
+///
+/// `/api/pair` is public for **POST only**. A tail has to be able to propose itself without a
+/// session — that is the whole point of pairing — but the GET arm behind the same path is the
+/// roster: every enrolled machine's id, name, address and interval. Handing that to an anonymous
+/// caller on the LAN is the opposite of what the gate exists for.
+pub fn is_public_for(method: &str, normalized: &str) -> bool {
+    if normalized == "/api/pair" {
+        return method.eq_ignore_ascii_case("POST");
+    }
+    is_public(normalized)
+}
+
 /// The routes that accept a machine's bearer token rather than a person's session.
 /// Routes authenticated by a credential carried in the request rather than by a session cookie.
 ///
@@ -745,8 +764,14 @@ fn handle<S: Read + Write>(mut stream: S, app: Arc<App>, conn: ConnMeta) {
     // Parse the request inside one borrow of the stream, then write the response after it drops.
     let req = {
         let mut reader = BufReader::new(&mut stream);
+        // `take` bounds what `read_line` may allocate. A line that fills the cap without a newline
+        // is a request we will not read: the connection is dropped rather than answered, because a
+        // client that cannot send a legal request line is not owed a response.
         let mut line = String::new();
-        if reader.read_line(&mut line).unwrap_or(0) == 0 {
+        if reader.by_ref().take(MAX_LINE).read_line(&mut line).unwrap_or(0) == 0 {
+            return;
+        }
+        if line.len() as u64 >= MAX_LINE && !line.ends_with('\n') {
             return;
         }
         let mut parts = line.split_whitespace();
@@ -755,9 +780,15 @@ fn handle<S: Read + Write>(mut stream: S, app: Arc<App>, conn: ConnMeta) {
 
         let mut headers: HashMap<String, String> = HashMap::new();
         loop {
+            if headers.len() >= MAX_HEADERS {
+                return;
+            }
             let mut h = String::new();
-            if reader.read_line(&mut h).unwrap_or(0) == 0 {
+            if reader.by_ref().take(MAX_LINE).read_line(&mut h).unwrap_or(0) == 0 {
                 break;
+            }
+            if h.len() as u64 >= MAX_LINE && !h.ends_with('\n') {
+                return;
             }
             let trimmed = h.trim_end();
             if trimmed.is_empty() {
@@ -1066,7 +1097,7 @@ fn route(
     // a cookie, so blocking them would make the login page itself unreachable.
     let is_api = normalized.starts_with("/api/");
     if is_api
-        && !is_public(&normalized)
+        && !is_public_for(&req.method, &normalized)
         && !MACHINE_ROUTES.contains(&normalized.as_str())
         && !MACHINE_ROUTE_PREFIXES.iter().any(|p| normalized.starts_with(p))
     {
@@ -2929,6 +2960,15 @@ mod tests {
     /// So this one reads `route()` itself, the way `db::tests::the_migration_ladder_ascends` reads
     /// its own source. It is a source scan rather than a runtime check because there is no runtime
     /// way to ask a `match` what it matches.
+    /// Reading the roster needs a session; only a tail proposing itself may skip it.
+    #[test]
+    fn the_pair_listing_is_not_public_but_the_offer_is() {
+        assert!(!is_public_for("GET", "/api/pair"), "the roster is behind the session gate");
+        assert!(!is_public_for("HEAD", "/api/pair"));
+        assert!(is_public_for("POST", "/api/pair"), "a tail must be able to propose itself");
+        assert!(is_public_for("POST", "/api/health"));
+    }
+
     #[test]
     fn every_route_in_the_router_is_classified() {
         let src = include_str!("server.rs");
