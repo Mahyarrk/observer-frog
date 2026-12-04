@@ -236,16 +236,18 @@ pub fn sample(
                         // "not running" forever: no process to find, and the interface never asked.
                         // The fallback belongs here as much as in `probes::run`, and asking is the
                         // same one call.
-                        let (state, detail) = if found {
-                            (probes::STATE_UP, probes::clip(&cmd))
+                        let (state, detail): (String, String) = if found {
+                            (probes::STATE_UP.to_string(), probes::clip(&cmd))
                         } else if !svc.iface.is_empty() {
+                            // Pass the probe's own verdict through. Mapping everything that is not
+                            // UP to DOWN turned `unavailable` — a check that could not run — into
+                            // downtime, which the product promises never to do.
                             let t = probes::probe_iface(&svc.iface);
-                            (if t.0 == probes::STATE_UP { probes::STATE_UP } else { probes::STATE_DOWN },
-                             t.1)
+                            (t.0.to_string(), t.1)
                         } else {
-                            (probes::STATE_DOWN, "not running".to_string())
+                            (probes::STATE_DOWN.to_string(), "not running".to_string())
                         };
-                        ((state.to_string(), detail, 0i64), rss)
+                        ((state, detail, 0i64), rss)
                     } else {
                         // A listening service: resolve the PID that holds the port in this same
                         // wave and sum its RSS with its children's. Unresolvable stays 0.0 here and

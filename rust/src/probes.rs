@@ -508,17 +508,45 @@ pub fn probe_iface(name: &str) -> Triple {
     }
     #[cfg(unix)]
     {
-        let cname = match std::ffi::CString::new(iface) {
-            Ok(c) => c,
-            Err(_) => return result(STATE_UNAVAILABLE, "invalid interface name", ms()),
-        };
-        // if_nametoindex returns 0 when the interface does not exist. It needs no privileges,
-        // which matters: this runs as the same unprivileged user as everything else.
-        let idx = unsafe { libc::if_nametoindex(cname.as_ptr()) };
-        if idx != 0 {
-            return result(STATE_UP, &format!("interface {iface} is up"), ms());
+        if std::ffi::CString::new(iface).is_err() {
+            return result(STATE_UNAVAILABLE, "invalid interface name", ms());
         }
-        return result(STATE_DOWN, &format!("no interface {iface}"), ms());
+        // Flags, not existence. `if_nametoindex` answers "does this name exist", which is true for a
+        // configured but down interface — so a dead tunnel read as up, and WireGuard kept a green
+        // card over a dead link. `getifaddrs` needs no privileges either.
+        let mut head: *mut libc::ifaddrs = std::ptr::null_mut();
+        if unsafe { libc::getifaddrs(&mut head) } != 0 {
+            return result(STATE_UNAVAILABLE, "cannot read the interface list", ms());
+        }
+        let mut seen = false;
+        let mut up = false;
+        let mut running = false;
+        let mut p = head;
+        while !p.is_null() {
+            let cur = unsafe { &*p };
+            if !cur.ifa_name.is_null() {
+                let name = unsafe { std::ffi::CStr::from_ptr(cur.ifa_name) }.to_string_lossy();
+                if name == iface {
+                    seen = true;
+                    if cur.ifa_flags & (libc::IFF_UP as u32) != 0 {
+                        up = true;
+                    }
+                    if cur.ifa_flags & (libc::IFF_RUNNING as u32) != 0 {
+                        running = true;
+                    }
+                }
+            }
+            p = cur.ifa_next;
+        }
+        unsafe { libc::freeifaddrs(head) };
+        if !seen {
+            return result(STATE_DOWN, &format!("no interface {iface}"), ms());
+        }
+        if !up {
+            return result(STATE_DOWN, &format!("interface {iface} is down"), ms());
+        }
+        let carrier = if running { "" } else { ", no carrier" };
+        return result(STATE_UP, &format!("interface {iface} is up{carrier}"), ms());
     }
     #[cfg(not(unix))]
     {
@@ -654,6 +682,19 @@ pub fn run(service: &crate::config::Service) -> Triple {
 
 #[cfg(test)]
 mod tests {
+    /// Existence is not liveness. `if_nametoindex` answered "the name exists", which a down
+    /// interface also satisfies, so a dead tunnel read as up.
+    #[test]
+    fn a_missing_interface_reads_down_and_loopback_reads_up() {
+        let (state, detail, _) = crate::probes::probe_iface("definitely-not-an-interface0");
+        assert_eq!(state, crate::probes::STATE_DOWN, "{detail}");
+        #[cfg(target_os = "linux")]
+        {
+            let (state, detail, _) = crate::probes::probe_iface("lo");
+            assert_eq!(state, crate::probes::STATE_UP, "{detail}");
+        }
+    }
+
     use super::*;
 
     /// A one-request HTTP server answering a fixed status and body.

@@ -7,8 +7,9 @@
 //! `toml::Table` would silently delete every one of them, so edits are line surgery on the section
 //! that changes and the rest of the file is left exactly as it was.
 //!
-//! No authentication. That is a stated v0.3 decision: the listener binds loopback by default and
-//! anyone who can reach the port can reconfigure the node. Auth is v0.4.
+//! Every writer is called from an authenticated route, and none of them trusts its input: a value
+//! that would not parse is refused rather than written, because a config the loader cannot read
+//! leaves the node with no settings at all.
 
 use std::path::{Path, PathBuf};
 
@@ -301,6 +302,42 @@ fn write_proxy(text: &str, on: bool, http: &str, socks: &str) -> String {
     s
 }
 
+/// Quote a value for a TOML basic string.
+///
+/// A bare backslash inside a basic string is an invalid escape sequence, and TOML refuses the whole
+/// file rather than that one value. A service named `Back\up` would take the config down and leave
+/// the node running on defaults, which is the failure this code exists to prevent.
+fn toml_string(v: &str) -> String {
+    let mut out = String::with_capacity(v.len() + 2);
+    out.push('"');
+    for c in v.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            _ => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+/// Write a config only if the result parses.
+///
+/// Every writer goes through here. A route that appends text it was handed has no other way to
+/// know it did not just break the file, and a config the loader cannot read leaves the node with no
+/// settings at all.
+fn write_checked(path: &Path, text: &str) -> Result<(), String> {
+    let probe = path.with_extension("probe.toml");
+    std::fs::write(&probe, text).map_err(|e| format!("cannot check the new config: {e}"))?;
+    let parsed = crate::config::load(Some(&probe));
+    let _ = std::fs::remove_file(&probe);
+    parsed.map_err(|e| format!("that change would write a config that does not parse: {e}"))?;
+    write(path, text)
+}
+
 fn write(path: &Path, text: &str) -> Result<(), String> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
@@ -469,12 +506,7 @@ pub fn apply(path: &Path, changes: &serde_json::Value) -> Result<Vec<String>, St
     // Never let an unparseable file reach disk. Nothing exits at startup any more, so this is no
     // longer about spin loops: a config the loader cannot read leaves the node with no settings at
     // all, and the operator's only way back in is editing the file by hand.
-    let probe = path.with_extension("probe.toml");
-    std::fs::write(&probe, &text).map_err(|e| format!("cannot check the new config: {e}"))?;
-    let parsed = crate::config::load(Some(&probe));
-    let _ = std::fs::remove_file(&probe);
-    parsed.map_err(|e| format!("that change would write a config that does not parse: {e}"))?;
-    write(path, &text)?;
+    write_checked(path, &text)?;
     Ok(changed)
 }
 
@@ -537,7 +569,7 @@ pub fn add_custom_service(
     let mut block = vec![
         "[[service]]".to_string(),
         format!("id = \"{id}\""),
-        format!("name = \"{}\"", name.replace('"', "")),
+        format!("name = {}", toml_string(name)),
         "group = \"Custom\"".to_string(),
         "probe = \"http\"".to_string(),
         // Loopback, like every shipped entry and every discovered one. A `{host}` placeholder
@@ -550,7 +582,7 @@ pub fn add_custom_service(
         // Nothing to verify against, so the status code becomes the check.
         block.push("expect_status = \"200-299\"".to_string());
     } else {
-        block.push(format!("contains = \"{}\"", contains.replace('"', "")));
+        block.push(format!("contains = {}", toml_string(contains)));
     }
     let block = block.join("\n");
 
@@ -596,7 +628,7 @@ pub fn add_push_service(
     let block = [
         "[[service]]".to_string(),
         format!("id = \"{id}\""),
-        format!("name = \"{}\"", name.replace('"', "")),
+        format!("name = {}", toml_string(name)),
         "group = \"Custom\"".to_string(),
         "probe = \"push\"".to_string(),
         format!("max_age_s = {interval_s}"),
@@ -665,7 +697,7 @@ pub fn add_service(path: &Path, block: &str, id: &str) -> Result<(), String> {
     out.push('\n');
     out.push_str(block.trim_end());
     out.push('\n');
-    write(path, &out)
+    write_checked(path, &out)
 }
 
 /// Remove the `[[service]]` block whose `id` matches.
@@ -1187,6 +1219,31 @@ mod proxy_roundtrip_tests {
         assert_eq!(s.http_proxy, "192.0.2.10:8080");
         assert_eq!(s.socks_proxy, "192.0.2.10:1080");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A backslash in a free-text field used to write invalid TOML and take the whole config with it.
+    #[test]
+    fn a_backslash_in_a_custom_name_still_parses() {
+        let dir = tempfile::tempdir().unwrap();
+        let f = dir.path().join("c.toml");
+        std::fs::write(&f, "").unwrap();
+        add_custom_service(&f, "Back\\up \"quoted\"", 8770, "/api/health", "C:\\tools\\sig").unwrap();
+        let cfg = crate::config::load(Some(&f)).expect("the block must parse");
+        let svc = cfg.services.iter().find(|s| s.id.starts_with("back")).expect("service present");
+        assert!(svc.name.contains('\\'), "the backslash survives: {:?}", svc.name);
+        assert!(svc.contains.contains("\\tools"), "{:?}", svc.contains);
+    }
+
+    /// A block that does not parse is refused instead of written, so the file never breaks.
+    #[test]
+    fn an_unparseable_block_is_refused_and_the_file_is_untouched() {
+        let dir = tempfile::tempdir().unwrap();
+        let f = dir.path().join("c.toml");
+        std::fs::write(&f, "[[service]]\nid = \"ok\"\nprobe = \"tcp\"\ntarget = \"127.0.0.1:1\"\n").unwrap();
+        let before = std::fs::read_to_string(&f).unwrap();
+        let err = add_service(&f, "[[service]]\nid = \"broken\"\nname = \"back\\up\"", "broken").unwrap_err();
+        assert!(err.contains("does not parse"), "got: {err}");
+        assert_eq!(std::fs::read_to_string(&f).unwrap(), before);
     }
 
     #[test]

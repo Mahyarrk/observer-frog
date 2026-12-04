@@ -314,8 +314,11 @@ roster. Approving stores the token's digest, so the token never travels from hea
 database hands nobody a working credential. Removing a machine deletes the enrolment, and it has to
 ask again.
 
-Pairing routes are unauthenticated on purpose, because a proposed token is not trust yet. Anyone on
-the LAN can create a pending request; only a click makes it real.
+**Proposing is public; reading is not.** `POST /api/pair` is unauthenticated on purpose, because a
+proposed token is not trust yet: anyone on the LAN can create a pending request, and only a click
+makes it real. The `GET` on the same path lists every enrolled machine, with ids, names, addresses
+and intervals, so it sits behind the session like everything else. `/api/pair/decide` and
+`/api/pair/remove` need a session too; they are the tick and the cross.
 
 **Every machine needs its own `[node] id`.** The default is `local`, which is fine for one machine and
 collides as soon as a second one keeps it. The head refuses the second approval rather than quietly
@@ -335,7 +338,7 @@ real unpairing, not a pause.
 ---
 ## Adding a service
 
-There is a catalog of 21 common self-hosted things, each with a default port and a signature that
+There is a catalog of 22 common self-hosted things, each with a default port and a signature that
 proves you are looking at it. The list is small on purpose: an entry is data, and a wrong entry costs
 more than a missing one.
 
@@ -372,7 +375,7 @@ contains = "/dashboard"
 Config lives at `~/Library/Application Support/observer-frog/config.toml` on macOS,
 `~/.config/observer-frog/config.toml` on Linux, and `%APPDATA%\observer-frog\config.toml` on Windows.
 
-#### Five kinds of probe
+#### Six kinds of probe
 
 Every catalog entry compiles to one of these, and you can write any of them by hand.
 
@@ -383,6 +386,11 @@ Every catalog entry compiles to one of these, and you can write any of them by h
 | `process` | is a matching command line running | `dockerd` |
 | `file_age` | was this file written recently | `~/backups/.last-run` |
 | `file_json` | does a field in this JSON hold this value | `~/.state.json` plus `proxy.node` |
+| `push` | did the job call in within its window | a crontab line curling `/api/beat/<id>` |
+
+A service may also name an `iface`, which is not a probe of its own. When a process probe misses, the
+named interface is checked for the `UP` flag, because WireGuard ships as a userspace process on one
+platform and a kernel interface on another.
 
 `process` covers things with no port: a sync client, a VM, a job that never opens a socket. It is
 best-effort, because a hung process still reads as present. When that distinction matters, put an
@@ -791,10 +799,12 @@ always points at the same place.
 | `/api/backup/export`, `/api/backup/import` | the tar, both ways |
 | `/api/auth/status`, `/api/auth/login`, `/api/auth/logout` | the session |
 
-37 dashboard routes. The report port serves `/api/report` and `/api/health` and answers 404 to
+40 dashboard routes. The report port serves `/api/report`, `/api/health` and `/api/beat/<id>`, and
+answers 404 to
 everything else.
 
-Pairing routes are unauthenticated on purpose: the token is not a credential until someone approves it.
+The pairing *proposal* is unauthenticated on purpose: the token is not a credential until someone
+approves it. Listing the roster and approving a request both need a session.
 
 Auth gate order matters, because each step protects the next: a report-port connection is restricted to
 report routes, a non-API path serves the static shell (the login page has to load before a cookie
@@ -955,7 +965,7 @@ in the binary at build time.
 | `probes.rs` | The five probe kinds; every "is it up" answer comes from `run()` |
 | `poller.rs` | One wave: process snapshot, bounded concurrency, memory attribution |
 | `state.rs` | The state machine: confirmations, incidents, rollups, transitions |
-| `db.rs` | Schema v12, the migration ladder, retention |
+| `db.rs` | Schema v13, the migration ladder, retention |
 | `server.rs` | The HTTP server, every route, auth gate, TLS upload, static assets |
 | `runtime.rs` | Threads: poll wave, silence sweeper, advertisement |
 | `notify.rs` | Event rendering, digest, rate limit, the senders |
@@ -1129,13 +1139,12 @@ Shipped so far:
 | 0.7.6 | Burst alerts name the device and the time; the chart refetches when the node changes |
 | 0.7.7 | Catalog ports match each project's own default; uninstall removes what it installed |
 | 0.7.8 | A fixed 7-day chart with grey for missing hours; silence alerts name the device and time |
-| 0.8.0 | Windows: logon task, logon-scoped firewall rule, per-platform catalog, indefinite pause, GUI installer |
+| 0.8.0 | Windows: logon task, firewall rule on every profile, per-platform catalog, indefinite pause, GUI installer |
 
-**0.8.0 is the current release.** 257 tests, one source tree, three platforms, three published binaries.
-
-Next is 0.8.0, which adds Windows. The gate is met: it builds and runs on real hardware, and the plan
-is below, under [The 0.8.0 plan](#the-080-plan-kept-for-the-reasoning). Task Scheduler is not systemd, so the installer is written
-against the machine rather than reasoned about.
+**0.8.0 is the current release.** 264 tests, one source tree, three platforms, three published binaries.
+It adds Windows: a logon task, a per-platform catalog, an indefinite pause and a GUI installer. The
+plan that produced it is below, under [The 0.8.0 plan](#the-080-plan-kept-for-the-reasoning), kept
+because the reasoning matters more than the changelog line.
 
 ### Deliberately not doing
 
