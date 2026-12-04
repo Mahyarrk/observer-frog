@@ -397,6 +397,16 @@ impl eframe::App for Wizard {
                     for line in &self.log {
                         ui.label(line);
                     }
+                    ui.add_space(12.0);
+                    // Said plainly, because the task is a logon trigger: it is running now, and it
+                    // will run on every future sign-in, but a sign-out and back in is what proves it.
+                    ui.label(
+                        egui::RichText::new(
+                            "It is running now. It will also start by itself the next time you sign in, \
+                             so nothing else is needed.",
+                        )
+                        .weak(),
+                    );
                     ui.add_space(14.0);
                     ui.checkbox(&mut self.open_dashboard, "Open the dashboard when I click Finish");
                 }
