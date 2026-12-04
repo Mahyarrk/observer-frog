@@ -320,7 +320,7 @@ the LAN can create a pending request; only a click makes it real.
 **Every machine needs its own `[node] id`.** The default is `local`, which is fine for one machine and
 collides as soon as a second one keeps it. The head refuses the second approval rather than quietly
 replacing the first machine's row, and the error names the id, so give the newcomer its own
-(`[node] id = "my-node-id"`). Re-pairing the same machine with the same token is not a collision.
+(`[node] id = "laptop-2"`). Re-pairing the same machine with the same token is not a collision.
 
 #### What survives
 
@@ -1804,7 +1804,8 @@ scp -i ~/.ssh/windows-box \
   user@192.0.2.10:C:/Users/you/observer-frog.exe
 ```
 
-A Microsoft account often truncates the profile name to five characters.
+The username is whatever Windows made from the account, and a Microsoft account often truncates it
+to five characters. Check `$env:USERNAME` rather than assuming it matches your name.
 
 **Expected:** the file is about 4.6 MB.
 
@@ -1820,9 +1821,9 @@ C:\Users\you\observer-frog.exe
 ```
 
 **Expected:**
-- `--version` prints `observer-frog 0.7.8`
-- The second command prints a short block: `serving http://127.0.0.1:8770/`, the node name
-  `MyTablet`, `0 service(s), poll every 30s`, and the database path ending in
+- `--version` prints the version you downloaded
+- The second command prints a short block: `serving http://127.0.0.1:8770/`, the machine's own
+  hostname, `0 service(s), poll every 30s`, and the database path ending in
   `AppData\Local\observer-frog\status.db`
 - It also warns that you are still on the default password. That is correct at this stage.
 
