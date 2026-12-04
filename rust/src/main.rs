@@ -621,6 +621,10 @@ fn cmd_serve(cfg: &config::Config, args: &[String], config_path: Option<PathBuf>
         (Some(c), Some(k)) => Some((c, k)),
         _ => None,
     };
+    // Windows has no window for this process, so the tray icon is the only sign it is alive.
+    #[cfg(windows)]
+    observer_frog::tray::spawn();
+
     observer_frog::runtime::run(cfg, config_path, tls)
 }
 
