@@ -1537,7 +1537,7 @@ fn route(
                 "config_path": crate::settings::target(&cfg).display().to_string(),
                 "db_path": cfg.db_path.display().to_string(),
                 "autostart": autostart,
-                "autostart_supported": cfg!(target_os = "macos") || cfg!(target_os = "linux"),
+                "autostart_supported": true,
                 "services": cfg.services.len(),
                 // The routes themselves, minus every secret: the tab needs to show what is
                 // configured, and `token_env` is the name of a variable, never the value.
@@ -1626,7 +1626,7 @@ fn route(
             (200, json_ct, json_bytes(&json!({
                 "ok": true,
                 "enabled": crate::install::is_installed(&cfg),
-                "supported": cfg!(target_os = "macos") || cfg!(target_os = "linux"),
+                "supported": true,
             })), false)
         }
         ("POST", _) if normalized == "/api/autostart" => {

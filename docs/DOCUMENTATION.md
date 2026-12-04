@@ -102,7 +102,13 @@ alone, because that file is the install media: you came to it to install, and yo
 later to install again.
 
 `install` registers a **logon task**, which starts the service when you sign in and stops it when you
-sign out. It runs at your own privilege: the catalog does not need elevation, so the task does not take
+sign out. It is registered through the Task Scheduler cmdlets rather than `schtasks /Create`, because
+the cmdlets grant the authoring user full control of the task and `schtasks` grants read and execute
+only. That difference is the whole autostart switch: with a read-only task, disabling it from the
+dashboard failed with `Access is denied`, because the service is not the task's author.
+
+Turning autostart off in Settings disables the trigger without ending the current run, which is what
+`systemctl disable` does on Linux. It runs at your own privilege: the catalog does not need elevation, so the task does not take
 it. It also opens the dashboard ports in Windows Firewall across every network profile, because Windows
 classifies a new Wi-Fi network as `Public` and a rule scoped to Private would never apply.
 
@@ -111,6 +117,10 @@ head will say so. If the machine is a tail, pause that node on the head rather t
 or use the indefinite pause so it stops alerting until you resume it.
 
 Config lives in `%APPDATA%\observer-frog`, state and the database in `%LOCALAPPDATA%\observer-frog`.
+
+A running node puts a frog in the notification area. Right-click it for **Exit**, which ends the
+process; the logon task stays registered, so the next sign-in starts it again. The tray icon is the
+only evidence the process is alive, since it has no window of its own.
 
 Then let it start itself:
 
@@ -307,6 +317,11 @@ ask again.
 Pairing routes are unauthenticated on purpose, because a proposed token is not trust yet. Anyone on
 the LAN can create a pending request; only a click makes it real.
 
+**Every machine needs its own `[node] id`.** The default is `local`, which is fine for one machine and
+collides as soon as a second one keeps it. The head refuses the second approval rather than quietly
+replacing the first machine's row, and the error names the id, so give the newcomer its own
+(`[node] id = "my-node-id"`). Re-pairing the same machine with the same token is not a collision.
+
 #### What survives
 
 The head stamps arrival time, so a tail with a wrong clock cannot corrupt the record. Reports are
@@ -320,7 +335,7 @@ real unpairing, not a pause.
 ---
 ## Adding a service
 
-There is a catalog of 23 common self-hosted things, each with a default port and a signature that
+There is a catalog of 21 common self-hosted things, each with a default port and a signature that
 proves you are looking at it. The list is small on purpose: an entry is data, and a wrong entry costs
 more than a missing one.
 
@@ -435,7 +450,7 @@ id = "my-blog"
 name = "My Blog"
 group = "Custom"
 probe = "http"
-target = "http://<host>:8081/status"
+target = "http://127.0.0.1:8081/status"
 contains = "my blog"
 ports = "8081"
 ```
@@ -1059,7 +1074,7 @@ logging. Any future channel that puts a secret in a URL must do the same.
 ## Testing
 
 ```bash
-cd rust && cargo test        # 241 tests
+cd rust && cargo test        # 257 tests
 ```
 
 Every rule in the invariants table has a test named after it. One test does not check behaviour at all:
@@ -1114,9 +1129,9 @@ Shipped so far:
 | 0.7.6 | Burst alerts name the device and the time; the chart refetches when the node changes |
 | 0.7.7 | Catalog ports match each project's own default; uninstall removes what it installed |
 | 0.7.8 | A fixed 7-day chart with grey for missing hours; silence alerts name the device and time |
+| 0.8.0 | Windows: logon task, logon-scoped firewall rule, per-platform catalog, indefinite pause, GUI installer |
 
-**0.7.8 is the current release.** 241 tests, one source tree, macOS and two Linux distributions, two
-published binaries.
+**0.8.0 is the current release.** 257 tests, one source tree, three platforms, three published binaries.
 
 Next is 0.8.0, which adds Windows. The gate is met: it builds and runs on real hardware, and the plan
 is below, under [The 0.8.0 plan](#the-080-plan-kept-for-the-reasoning). Task Scheduler is not systemd, so the installer is written

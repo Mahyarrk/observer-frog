@@ -254,19 +254,41 @@ fn activation_argv(unit: &Path, role: &str) -> Vec<Vec<String>> {
 /// and the second round of quoting made `serve` arrive as an unknown option.
 #[cfg(windows)]
 fn register_task(tr: &str) -> Result<(), String> {
-    run_cmd(
-        "schtasks",
-        &["/Create", "/TN", TASK_NAME, "/TR", tr, "/SC", "ONLOGON", "/RL", "LIMITED", "/F"],
-    )?;
-    // `schtasks /Create` sets both battery conditions to true, so on a laptop running on its own
-    // battery the task is created, reports success, and never runs. A monitoring tool that only
-    // works on mains power is not a monitoring tool, and the failure is invisible: the task sits at
-    // "Queued" with no error anywhere.
+    // Registered through the Task Scheduler cmdlets, then its DACL is widened, and both steps exist
+    // because of the autostart switch. Windows gives a task created by a non-elevated user an ACE of
+    // `FR` — file read and execute — for that user, and full control only to Administrators. The
+    // service runs with a Limited token and is not an administrator, so `schtasks /Change` answered
+    // "Access is denied" at the one place the switch is ever pressed. Settings → Autostart is a
+    // promise the installer has to keep, so the installer grants the user full control of the task it
+    // just created, while it still owns the object.
+    //
+    // The same call also sets the battery conditions. `schtasks /Create` defaults both to true, so on
+    // a laptop running on its own battery the task was created, reported success, and never ran.
+    let exe = tr
+        .strip_prefix('"')
+        .and_then(|r| r.split_once("\" "))
+        .map(|(path, _)| path)
+        .unwrap_or(tr)
+        .replace('\'', "''");
     let script = format!(
-        "$s = Get-ScheduledTask -TaskName '{TASK_NAME}' -ErrorAction Stop; \
-         $s.Settings.DisallowStartIfOnBatteries = $false; \
-         $s.Settings.StopIfGoingOnBatteries = $false; \
-         Set-ScheduledTask -TaskName '{TASK_NAME}' -Settings $s.Settings | Out-Null"
+        "$ErrorActionPreference = 'Stop'; \
+         $action = New-ScheduledTaskAction -Execute '{exe}' -Argument 'serve'; \
+         $trigger = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME; \
+         $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries \
+             -DontStopIfGoingOnBatteries -StartWhenAvailable; \
+         $principal = New-ScheduledTaskPrincipal -UserId $env:USERNAME \
+             -LogonType Interactive -RunLevel Limited; \
+         Register-ScheduledTask -TaskName '{TASK_NAME}' -Action $action -Trigger $trigger \
+             -Settings $settings -Principal $principal -Force | Out-Null; \
+         $svc = New-Object -ComObject Schedule.Service; \
+         $svc.Connect(); \
+         $task = $svc.GetFolder('\\').GetTask('{TASK_NAME}'); \
+         $me = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value; \
+         $sd = $task.GetSecurityDescriptor(7); \
+         $full = '(A;;FA;;;' + $me + ')'; \
+         if ($sd -and -not $sd.Contains($full)) {{ \
+             $task.SetSecurityDescriptor($sd.Replace('(A;;FR;;;' + $me + ')', $full), 0) \
+                 | Out-Null }}"
     );
     run_cmd("powershell", &["-NoProfile", "-NonInteractive", "-Command", &script])
 }
@@ -713,7 +735,9 @@ pub fn is_installed(cfg: &config::Config) -> bool {
 pub fn set_enabled(cfg: &config::Config, on: bool) -> Result<String, String> {
     let role = role_of(cfg);
     let unit = unit_path(&role)?;
-    if !unit.exists() {
+    // macOS and Linux keep a unit file to switch on or off. Windows registers the task in the
+    // scheduler and writes no file, so there is nothing to look for and `schtasks` is the check.
+    if !cfg!(windows) && !unit.exists() {
         return Err(format!(
             "not installed ({}) — run `observer-frog install` once from a shell",
             unit.display()
@@ -739,6 +763,23 @@ pub fn set_enabled(cfg: &config::Config, on: bool) -> Result<String, String> {
             }
         }
         o
+    } else if cfg!(windows) {
+        // The task is the whole autostart story, and `register_task` gives this user write access to
+        // it, so the switch really does change the scheduler. `/ENABLE` restores the logon trigger,
+        // and `/Run` then starts a node that is not already running.
+        let change = if on { "/ENABLE" } else { "/DISABLE" };
+        let first = std::process::Command::new("schtasks")
+            .args(["/Change", "/TN", TASK_NAME, change])
+            .output();
+        if on && matches!(&first, Ok(o) if o.status.success()) {
+            // No `/End` on the way off: disabling stops it starting at logon, and the current run
+            // continues, which is what the other two platforms do.
+            std::process::Command::new("schtasks")
+                .args(["/Run", "/TN", TASK_NAME])
+                .output()
+        } else {
+            first
+        }
     } else {
         let name = unit.file_name().and_then(|n| n.to_str()).unwrap_or_default().to_string();
         if on {
