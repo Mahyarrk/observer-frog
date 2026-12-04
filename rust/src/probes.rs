@@ -169,10 +169,22 @@ pub fn probe_http(url: &str, expect_status: &[u16], contains: &str, timeout: f64
                 // everything to a dashboard identifies itself only in that header — nginx on port
                 // 80 answers 301 to the status page, so neither the final URL nor the body ever
                 // says "nginx", and the service could not be recognised at all.
-                let server = resp.header("server").unwrap_or("").to_string();
+                // Every header, not just `Server`. Several services identify themselves in a
+                // product-specific header and nowhere else: Syncthing sends `X-Syncthing-Id`, so
+                // matching on "syncthing" had to reach that header or fall back on the generic
+                // word "OK" that its health endpoint returns.
+                let mut headers = String::new();
+                for name in resp.headers_names() {
+                    if let Some(v) = resp.header(&name) {
+                        headers.push_str(&name);
+                        headers.push_str(": ");
+                        headers.push_str(v);
+                        headers.push('\n');
+                    }
+                }
                 let mut body = String::new();
                 let _ = resp.into_reader().take(200_000).read_to_string(&mut body);
-                let hay = format!("{final_url}\n{server}\n{body}").to_lowercase();
+                let hay = format!("{final_url}\n{headers}\n{body}").to_lowercase();
                 if !hay.contains(&contains.to_lowercase()) {
                     // `degraded`, not `down`: the service answered, but it did not prove it is the
                     // service we expected. The wording matters — "signature missing" on a healthy
