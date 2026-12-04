@@ -721,15 +721,20 @@ pub fn forget_cert_days(db_path: &Path) {
 }
 
 /// Services currently recorded as down, with the detail to repeat.
-pub fn down_services(db_path: &Path) -> rusqlite::Result<Vec<(String, String, String)>> {
+pub fn down_services(db_path: &Path) -> rusqlite::Result<Vec<(String, String, String, String)>> {
     let conn = connect(db_path)?;
     let mut st = conn.prepare(
-        "SELECT node_id, service_id, last_detail FROM service_state WHERE state = 'down' ORDER BY service_id",
+        "SELECT node_id, service_id, name, last_detail FROM service_state WHERE state = 'down' ORDER BY node_id, service_id",
     )?;
     // The node travels with the service: a repeat alert has to name the machine it is about, and
     // looking the node up by the service id is what made these read "9router is still down".
     let rows = st.query_map([], |r| {
-        Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?))
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, String>(1)?,
+            r.get::<_, String>(2)?,
+            r.get::<_, String>(3)?,
+        ))
     })?;
     Ok(rows.flatten().collect())
 }
@@ -765,7 +770,10 @@ pub fn prune_missing_services(db_path: &Path, node_id: &str, live: &[String]) ->
         if ok > 0 {
             // The alert stamp goes with it, or a service re-added later would wait out a stale six
             // hour window before it could say anything.
-            let _ = conn.execute("DELETE FROM settings WHERE key = ?1", (format!("alerted:{id}"),));
+            let _ = conn.execute(
+                "DELETE FROM settings WHERE key = ?1",
+                (format!("alerted:{node_id}:{id}"),),
+            );
             removed += 1;
         }
     }
@@ -776,22 +784,29 @@ pub fn prune_missing_services(db_path: &Path, node_id: &str, live: &[String]) ->
 ///
 /// Stored rather than held in memory because the common case for a six-hour repeat is a process that
 /// restarted somewhere in the middle of it. An in-memory stamp would fire the moment it came back up.
-pub fn set_last_alerted(db_path: &Path, service_id: &str, ts: i64) {
+/// The key names the node as well as the service. Two tails both watching `syncthing` are two
+/// services with different histories, and a shared stamp let one machine's repeat silence the
+/// other's for as long as it kept failing.
+fn alerted_key(node_id: &str, service_id: &str) -> String {
+    format!("alerted:{node_id}:{service_id}")
+}
+
+pub fn set_last_alerted(db_path: &Path, node_id: &str, service_id: &str, ts: i64) {
     if let Ok(conn) = connect(db_path) {
         let _ = conn.execute(
             "INSERT INTO settings (key, value) VALUES (?1, ?2) \
              ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-            (format!("alerted:{service_id}"), ts.to_string()),
+            (alerted_key(node_id, service_id), ts.to_string()),
         );
     }
 }
 
-pub fn last_alerted(db_path: &Path, service_id: &str) -> Option<i64> {
+pub fn last_alerted(db_path: &Path, node_id: &str, service_id: &str) -> Option<i64> {
     let conn = connect(db_path).ok()?;
     let v: String = conn
         .query_row(
             "SELECT value FROM settings WHERE key = ?1",
-            (format!("alerted:{service_id}"),),
+            (alerted_key(node_id, service_id),),
             |r| r.get(0),
         )
         .ok()?;
@@ -800,11 +815,11 @@ pub fn last_alerted(db_path: &Path, service_id: &str) -> Option<i64> {
 
 /// Clear the stamp when a service recovers, so the next outage alerts immediately rather than
 /// waiting out the previous one's interval.
-pub fn clear_last_alerted(db_path: &Path, service_id: &str) {
+pub fn clear_last_alerted(db_path: &Path, node_id: &str, service_id: &str) {
     if let Ok(conn) = connect(db_path) {
         let _ = conn.execute(
             "DELETE FROM settings WHERE key = ?1",
-            (format!("alerted:{service_id}"),),
+            (alerted_key(node_id, service_id),),
         );
     }
 }
@@ -997,18 +1012,18 @@ mod realert_tests {
     #[test]
     fn the_stamp_survives_a_restart() {
         let db = temp_db("stamp");
-        set_last_alerted(&db, "svc", 1000);
+        set_last_alerted(&db, "node-a", "svc", 1000);
         // A fresh read is what a restarted process does; an in-memory stamp would be gone here.
-        assert_eq!(last_alerted(&db, "svc"), Some(1000));
+        assert_eq!(last_alerted(&db, "node-a", "svc"), Some(1000));
         std::fs::remove_file(&db).ok();
     }
 
     #[test]
     fn recovery_clears_the_stamp_so_the_next_outage_alerts_at_once() {
         let db = temp_db("clear");
-        set_last_alerted(&db, "svc", now());
-        clear_last_alerted(&db, "svc");
-        assert_eq!(last_alerted(&db, "svc"), None);
+        set_last_alerted(&db, "node-a", "svc", now());
+        clear_last_alerted(&db, "node-a", "svc");
+        assert_eq!(last_alerted(&db, "node-a", "svc"), None);
         std::fs::remove_file(&db).ok();
     }
 

@@ -1870,20 +1870,6 @@
       margin-top: 10px;
       flex-wrap: wrap;
     }
-    .ctl-btn {
-      font-family: var(--font-mono);
-      font-size: var(--t-label);
-      font-weight: 600;
-      padding: 0.3rem 0.72rem;
-      border-radius: var(--r-sm);
-      border: 1px solid var(--border-highlight);
-      background: rgba(100, 116, 139, 0.15);
-      color: var(--text-secondary);
-      cursor: pointer;
-      transition: background 0.15s ease, color 0.15s ease;
-    }
-    .ctl-btn:hover { color: var(--text-primary); background: rgba(100, 116, 139, 0.28); }
-    .ctl-btn:disabled { opacity: 0.55; cursor: default; }
     .ctl-start {
       border-color: var(--up-border);
       background: var(--up-bg);
@@ -3663,18 +3649,6 @@
               `;
             }
 
-            let ctlHtml = '';
-            if (svc.control) {
-              const upNow = st === 'up';
-              ctlHtml = `
-                <div class="card-controls">
-                  <button class="ctl-btn ${upNow ? 'ctl-stop' : 'ctl-start'}" type="button"
-                          data-control-target="${escapeHtml(svc.control)}"
-                          data-control-action="${upNow ? 'stop' : 'start'}">${upNow ? 'Stop' : 'Start'}</button>
-                  <span class="ctl-msg"></span>
-                </div>`;
-            }
-
             // The chart lives behind the card, opened by a click, and only when there is a series
             // for this service. No new tab and no new navigation: the node and service already
             // selected are the ones drawn.
@@ -3726,7 +3700,6 @@
                   ${renderSparkline(svc, data.history)}
                 </div>
                 ${childrenHtml}
-                ${ctlHtml}
                 ${chartHtml}
                 </article>
             `;
@@ -4865,6 +4838,24 @@
       /// Deliberately not a reload: a reload would re-run the boot check and land on the same
       /// screen anyway, but it would also throw away anything the operator had typed. This keeps
       /// the page and just puts the door back.
+      // One hook, every caller. Dozens of places fetch an /api route directly, and each used to
+      // decide for itself what a 401 meant — usually by showing "rename failed" in a card. An
+      // expired session is not a failed action, so it is caught here instead of at each call site.
+      // Login and status are excluded: their 401 means "wrong password", not "session gone".
+      (function hookUnauthorised() {
+        const raw = window.fetch.bind(window);
+        window.fetch = async function (input, init) {
+          const res = await raw(input, init);
+          if (res.status === 401) {
+            const url = typeof input === 'string' ? input : (input && input.url) || '';
+            if (url.includes('/api/') && !url.includes('/api/auth/login') && !url.includes('/api/auth/status')) {
+              sessionExpired();
+            }
+          }
+          return res;
+        };
+      })();
+
       function sessionExpired() {
         if (sessionExpiryShown) return;   // several cards failing at once is still one expiry
         sessionExpiryShown = true;
@@ -6200,51 +6191,6 @@
         if (sid) toggleIgnore(sid);
       });
 
-      // Service control buttons — delegated, because the grid is re-rendered every poll
-      elGroupsContainer.addEventListener('click', async (e) => {
-        const btn = e.target.closest('.ctl-btn');
-        if (!btn || btn.disabled) return;
-        const target = btn.dataset.controlTarget;
-        const action = btn.dataset.controlAction;
-        const card = btn.closest('.service-card');
-        const msg = card ? card.querySelector('.ctl-msg') : null;
-
-        // Two-tap guard on Stop: first tap arms, second tap within 5s fires
-        if (action === 'stop' && btn.dataset.armed !== '1') {
-          btn.dataset.armed = '1';
-          btn.classList.add('armed');
-          btn.textContent = 'Confirm stop';
-          setTimeout(() => {
-            if (btn.isConnected) {
-              btn.dataset.armed = '';
-              btn.classList.remove('armed');
-              btn.textContent = 'Stop';
-            }
-          }, 5000);
-          return;
-        }
-
-        btn.disabled = true;
-        btn.textContent = action === 'stop' ? 'Stopping\u2026' : 'Starting\u2026';
-        if (msg) msg.textContent = '';
-        try {
-          const res = await fetch(API_BASE + '/api/action', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ target: target, action: action })
-          });
-          const body = await res.json().catch(() => ({}));
-          if (!res.ok || !body.ok) throw new Error(body.message || body.error || ('HTTP ' + res.status));
-          if (msg) msg.textContent = body.message || 'ok';
-          setTimeout(() => fetchStatus(true), action === 'start' ? 4000 : 2000);
-        } catch (err) {
-          if (msg) msg.textContent = String(err.message || err).slice(0, 80);
-          btn.disabled = false;
-          btn.textContent = action === 'stop' ? 'Stop' : 'Start';
-          btn.dataset.armed = '';
-          btn.classList.remove('armed');
-        }
-      });
 
       document.addEventListener('visibilitychange', () => {
         if (document.visibilityState === 'visible') {

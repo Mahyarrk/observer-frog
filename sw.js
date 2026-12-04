@@ -7,6 +7,7 @@
 // cache-free: a push often arrives when the app has not been opened in days, so the shell cache may
 // be empty or stale, and neither handler needs a page to work. The cache name is bumped so an
 // installed device actually activates this worker.
+const CACHE_MAX_ENTRIES = 40;
 const CACHE_NAME = 'observer-frog-shell-v107';
 const SHELL = ['./', './index.html'];
 
@@ -44,7 +45,15 @@ self.addEventListener('fetch', (event) => {
       .then((networkResponse) => {
         if (networkResponse && networkResponse.status === 200) {
           const clone = networkResponse.clone();
-          caches.open(CACHE_NAME).then((cache) => cache.put(event.request, clone));
+          // Bounded: without a ceiling every successful GET lived in the cache for the lifetime of
+          // the version, and the worker never evicted anything it had put there.
+          caches.open(CACHE_NAME).then(async (cache) => {
+            await cache.put(event.request, clone);
+            const keys = await cache.keys();
+            if (keys.length > CACHE_MAX_ENTRIES) {
+              await Promise.all(keys.slice(0, keys.length - CACHE_MAX_ENTRIES).map((k) => cache.delete(k)));
+            }
+          });
         }
         return networkResponse;
       })

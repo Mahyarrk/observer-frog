@@ -32,13 +32,12 @@ pub const PUSH_TIMEOUT_S: u64 = 4;
 pub fn tag_for(event: &Event) -> String { push_tag(event) }
 
 fn push_tag(event: &Event) -> String {
-    // The service id is the last tag when a marker precedes it; for node-level messages it is the
-    // node id. Either way it names the thing the operator thinks about.
-    let subject = match event.tags.len() {
-        0 => "observer-frog".to_string(),
-        1 => event.tags[0].clone(),
-        _ => event.tags[event.tags.len() - 1].clone(),
-    };
+    // Named explicitly rather than by position: the tags now carry `svc:` and `node:` subjects, and
+    // taking the last one made every service on a machine share one notification slot, so two
+    // outages replaced each other on the phone.
+    let subject = service_of(event)
+        .or_else(|| node_of(event))
+        .unwrap_or_else(|| "observer-frog".to_string());
     // The direction is part of the identity. Without it an outage and its recovery share a slot
     // and the second replaces the first, so a phone that was asleep shows only "recovered" and
     // never "is down" — the one fact that mattered.
@@ -141,7 +140,7 @@ pub fn events_from_changes(changes: &[Change], dashboard_url: &str, db_path: Opt
                 stamp_of(silent[0].ts)
             ),
             priority: PRIORITY_OUTAGE,
-            tags: vec!["grey_question".into(), node.clone()],
+            tags: vec!["grey_question".into(), format!("node:{node}")],
             click: dashboard_url.to_string(),
         });
     }
@@ -163,7 +162,7 @@ pub fn events_from_changes(changes: &[Change], dashboard_url: &str, db_path: Opt
                 stamp_of(back[0].ts)
             ),
             priority: PRIORITY_RECOVERY,
-            tags: vec!["white_check_mark".into(), node.clone()],
+            tags: vec!["white_check_mark".into(), format!("node:{node}")],
             click: dashboard_url.to_string(),
         });
     }
@@ -191,7 +190,11 @@ pub fn events_from_changes(changes: &[Change], dashboard_url: &str, db_path: Opt
                     stamp_of(c.ts)
                 ),
                 priority: PRIORITY_OUTAGE,
-                tags: vec!["rotating_light".into(), c.service_id.clone()],
+                tags: vec![
+                    "rotating_light".into(),
+                    format!("svc:{}", c.service_id),
+                    format!("node:{}", c.node_id),
+                ],
                 click: dashboard_url.to_string(),
             });
         } else if c.is_recovery() {
@@ -205,7 +208,11 @@ pub fn events_from_changes(changes: &[Change], dashboard_url: &str, db_path: Opt
                     stamp_of(c.ts)
                 ),
                 priority: PRIORITY_RECOVERY,
-                tags: vec!["white_check_mark".into(), c.service_id.clone()],
+                tags: vec![
+                    "white_check_mark".into(),
+                    format!("svc:{}", c.service_id),
+                    format!("node:{}", c.node_id),
+                ],
                 click: dashboard_url.to_string(),
             });
         }
@@ -275,17 +282,36 @@ fn stamp_of(ts: i64) -> String {
 
 /// Service ids an event is about, read from its tags.
 ///
-/// Tags are `<id>-down` and `<id>-up` by construction, so the suffix is the marker. Anything else in
-/// the list (`rotating_light`, `white_check_mark`) is a display tag and not an id.
-fn service_ids_in_tags(e: &Event) -> Vec<String> {
-    e.tags
-        .iter()
-        .filter_map(|t| {
-            t.strip_suffix("-down")
-                .or_else(|| t.strip_suffix("-up"))
-                .map(|s| s.to_string())
-        })
-        .collect()
+/// The service an event is about, if it is about one.
+///
+/// Tags name their subject explicitly (`svc:<id>`, `node:<id>`) rather than relying on a suffix
+/// convention, because the producer and the consumer drifted apart: fresh events tagged the bare id
+/// while this reader only recognised `-down`, so no stamp was ever set or cleared.
+fn service_of(e: &Event) -> Option<String> {
+    e.tags.iter().find_map(|t| t.strip_prefix("svc:").map(|s| s.to_string()))
+}
+
+/// The machine an event is about. Every event carries one, which is what makes a machine-level
+/// pause able to silence the services on it.
+fn node_of(e: &Event) -> Option<String> {
+    e.tags.iter().find_map(|t| t.strip_prefix("node:").map(|s| s.to_string()))
+}
+
+/// Whether an active pause covers this event.
+///
+/// Exact match on the named subject. `starts_with` used to be enough to silence unrelated things:
+/// pausing `syncthing` also held back `syncthing-8385`, and a node id that prefixed any service id
+/// silenced that service everywhere.
+fn is_paused(paused: &[String], e: &Event) -> bool {
+    if paused.is_empty() {
+        return false;
+    }
+    let node = node_of(e);
+    let svc = service_of(e);
+    paused.iter().any(|p| {
+        // A machine pause covers every event that names the machine.
+        node.as_deref() == Some(p.as_str()) || svc.as_deref() == Some(p.as_str())
+    })
 }
 
 /// Buffers events for a short window so a mass outage is one page instead of thirty.
@@ -586,7 +612,18 @@ pub fn publish_ntfy(sink: &Sink, topic: &str, event: &Event) -> Result<i32, Stri
         .set("Content-Type", "text/plain; charset=utf-8")
         .set("X-Title", &title)
         .set("X-Priority", &event.priority.to_string())
-        .set("X-Tags", &event.tags.join(","))
+        // Display tags only. `svc:` and `node:` are routing keys, not emoji shortcodes, and sending
+        // them put a literal "svc:web" in the notification.
+        .set(
+            "X-Tags",
+            &event
+                .tags
+                .iter()
+                .filter(|t| !t.starts_with("svc:") && !t.starts_with("node:"))
+                .cloned()
+                .collect::<Vec<_>>()
+                .join(","),
+        )
         .set("User-Agent", "observer-frog/0.1");
     if !event.click.is_empty() {
         req = req.set("X-Click", &event.click);
@@ -946,20 +983,19 @@ impl Notifier {
             None => (Vec::new(), std::path::PathBuf::new()),
         };
         for e in events {
-            if paused.iter().any(|id| e.tags.iter().any(|t| t.starts_with(id.as_str()))) {
+            if is_paused(&paused, &e) {
                 continue;
             }
-            // A service that recovers clears its stamp, so the next outage alerts at once rather than
-            // waiting out the previous one's interval.
-            if e.priority < PRIORITY_OUTAGE {
-                for id in service_ids_in_tags(&e) {
-                    if !paths.as_os_str().is_empty() {
-                        crate::db::clear_last_alerted(&paths, &id);
+            // A service that recovers clears its stamp, so the next outage alerts at once rather
+            // than waiting out the previous one's interval. The stamp is per node, because two
+            // machines watching the same service are two different histories.
+            if let (Some(node), Some(svc)) = (node_of(&e), service_of(&e)) {
+                if !paths.as_os_str().is_empty() {
+                    if e.priority < PRIORITY_OUTAGE {
+                        crate::db::clear_last_alerted(&paths, &node, &svc);
+                    } else {
+                        crate::db::set_last_alerted(&paths, &node, &svc, now);
                     }
-                }
-            } else if !paths.as_os_str().is_empty() {
-                for id in service_ids_in_tags(&e) {
-                    crate::db::set_last_alerted(&paths, &id, now);
                 }
             }
             self.digest.add(e);
@@ -974,35 +1010,43 @@ impl Notifier {
     pub fn due_repeats(&mut self, threshold_s: i64, live: &[String], local_node: &str) {
         let Some(path) = self.db_path.clone() else { return };
         let now = crate::db::now();
-        let down: Vec<(String, String, String)> = match crate::db::down_services(&path) {
+        let down: Vec<(String, String, String, String)> = match crate::db::down_services(&path) {
             Ok(v) => v,
             Err(_) => return,
         };
-        for (node_id, id, detail) in down {
+        for (node_id, id, name, detail) in down {
             // A service that is no longer in the config is not down, it is gone. Without this a
             // deleted service kept repeating every six hours: the row outlives the config.
             if node_id == local_node && !live.iter().any(|l| l == &id) {
                 continue;
             }
-            let last = crate::db::last_alerted(&path, &id).unwrap_or(0);
+            let last = crate::db::last_alerted(&path, &node_id, &id).unwrap_or(0);
             if now - last < threshold_s {
                 continue;
             }
             // The device, by display name. Resolving the *node* by the service id is what printed
             // "9router is still down" with no machine and no time.
             let device = self.device_label(&node_id, local_node);
-            let name = crate::db::node_label(&path, &id).unwrap_or_else(|| id.clone());
+            // The service's own display name, from its row. Looking a *node* up by a service id was
+            // how a repeat came to be titled with the machine instead of the service.
+            let name = if name.trim().is_empty() { id.clone() } else { name };
             let e = Event {
                 title: format!("🔴 {name} is still down"),
                 head: String::new(),
                 // Three lines, the same shape as a fresh outage: what, which device, when.
                 message: format!("{detail}\n🖥️ {device}\n🕐 {}", stamp_of(now)),
                 priority: PRIORITY_OUTAGE,
-                tags: vec![format!("{id}-down"), "rotating_light".into()],
+                tags: vec![
+                    "rotating_light".into(),
+                    format!("svc:{id}"),
+                    format!("node:{node_id}"),
+                ],
                 click: String::new(),
             };
-            crate::db::set_last_alerted(&path, &id, now);
-            self.digest.add(e);
+            // Through `submit_events`, which is what the comment above has always claimed: a repeat
+            // bypassed the pause filter and the rate ceiling by going straight into the digest, so a
+            // paused machine still repeated every six hours.
+            self.submit_events(vec![e]);
         }
     }
 
@@ -1323,7 +1367,7 @@ mod tests {
                 (id,),
             )
             .unwrap();
-            crate::db::set_last_alerted(&db, id, 0);
+            crate::db::set_last_alerted(&db, "node-a", id, 0);
         }
         drop(conn);
 
@@ -1338,6 +1382,145 @@ mod tests {
         assert!(e.title.starts_with("🔴"), "a repeat is an outage: {}", e.title);
         assert!(e.message.contains("🖥️ Workshop"), "must name the device: {}", e.message);
         assert!(e.message.contains("🕐 "), "must carry the time: {}", e.message);
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    fn an_event(node: &str, svc: &str) -> Event {
+        Event {
+            title: format!("{svc} is down"),
+            head: String::new(),
+            message: String::new(),
+            priority: PRIORITY_OUTAGE,
+            tags: vec![
+                "rotating_light".into(),
+                format!("svc:{svc}"),
+                format!("node:{node}"),
+            ],
+            click: String::new(),
+        }
+    }
+
+    /// Pausing a machine has to silence the services on it: a reboot is the case the feature is for,
+    /// and a service outage tags itself with the service, never the machine.
+    #[test]
+    fn a_machine_pause_silences_the_services_on_it() {
+        let dir = std::env::temp_dir().join(format!("of-pause-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = dir.join("status.db");
+        let _ = std::fs::remove_file(&db);
+        crate::db::init(&db).unwrap();
+        crate::db::set_pause(&db, "node-a", crate::db::PAUSE_FOREVER).unwrap();
+
+        let mut n = Notifier::for_test(db.clone());
+        n.submit_events(vec![an_event("node-a", "netdata")]);
+        assert!(n.digest.pending.is_empty(), "a paused machine still alerted");
+
+        // The same service on another machine is a different machine and must still be heard.
+        n.submit_events(vec![an_event("node-b", "netdata")]);
+        assert_eq!(n.digest.pending.len(), 1, "a pause must not leak to another machine");
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Two services on one machine must not share a notification slot.
+    #[test]
+    fn each_service_keeps_its_own_push_tag() {
+        let a = push_tag(&an_event("node-a", "web"));
+        let b = push_tag(&an_event("node-a", "db"));
+        assert_ne!(a, b, "services on one machine collapsed into one slot");
+        assert!(a.starts_with("web"), "{a}");
+        let node = push_tag(&Event {
+            title: "x".into(),
+            head: String::new(),
+            message: String::new(),
+            priority: PRIORITY_OUTAGE,
+            tags: vec!["grey_question".into(), "node:node-a".into()],
+            click: String::new(),
+        });
+        assert_eq!(node, "node-a-down", "{node}");
+    }
+
+    /// A repeat is an alert and obeys a pause like any other.
+    #[test]
+    fn a_paused_machine_does_not_repeat() {
+        let dir = std::env::temp_dir().join(format!("of-rep-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = dir.join("status.db");
+        let _ = std::fs::remove_file(&db);
+        crate::db::init(&db).unwrap();
+
+        let conn = crate::db::connect(&db).unwrap();
+        conn.execute(
+            "INSERT INTO service_state (node_id, service_id, state, last_detail, since_ts) \
+             VALUES ('node-a', 'web', 'down', 'x', 0)",
+            [],
+        )
+        .unwrap();
+        drop(conn);
+        crate::db::set_pause(&db, "node-a", crate::db::PAUSE_FOREVER).unwrap();
+
+        let mut n = Notifier::for_test(db.clone());
+        n.due_repeats(3600, &["web".to_string()], "node-a");
+        assert!(n.digest.pending.is_empty(), "a paused machine still repeated");
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// An id that is a prefix of another is a different service.
+    #[test]
+    fn a_pause_matches_exactly_and_not_by_prefix() {
+        let dir = std::env::temp_dir().join(format!("of-pause2-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = dir.join("status.db");
+        let _ = std::fs::remove_file(&db);
+        crate::db::init(&db).unwrap();
+        crate::db::set_pause(&db, "syncthing", crate::db::PAUSE_FOREVER).unwrap();
+
+        let mut n = Notifier::for_test(db.clone());
+        n.submit_events(vec![an_event("node-a", "syncthing-8385")]);
+        assert_eq!(n.digest.pending.len(), 1, "a second instance is not the paused one");
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// The stamp is per node: two machines watching one service are two histories.
+    #[test]
+    fn repeat_stamps_do_not_cross_machines() {
+        let dir = std::env::temp_dir().join(format!("of-stamp-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = dir.join("status.db");
+        let _ = std::fs::remove_file(&db);
+        crate::db::init(&db).unwrap();
+
+        crate::db::set_last_alerted(&db, "node-a", "syncthing", 111);
+        assert_eq!(crate::db::last_alerted(&db, "node-a", "syncthing"), Some(111));
+        assert_eq!(
+            crate::db::last_alerted(&db, "node-b", "syncthing"),
+            None,
+            "another machine's outage must not inherit this stamp"
+        );
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// A fresh outage stamps its service, so the repeat waits its turn and a recovery can clear it.
+    #[test]
+    fn a_fresh_outage_sets_the_stamp_it_later_clears() {
+        let dir = std::env::temp_dir().join(format!("of-fresh-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = dir.join("status.db");
+        let _ = std::fs::remove_file(&db);
+        crate::db::init(&db).unwrap();
+
+        let mut n = Notifier::for_test(db.clone());
+        n.submit_events(vec![an_event("node-a", "web")]);
+        assert!(crate::db::last_alerted(&db, "node-a", "web").is_some(), "an outage must stamp itself");
+
+        let mut back = an_event("node-a", "web");
+        back.priority = PRIORITY_RECOVERY;
+        n.submit_events(vec![back]);
+        assert_eq!(crate::db::last_alerted(&db, "node-a", "web"), None, "a recovery clears it");
 
         std::fs::remove_dir_all(&dir).ok();
     }
@@ -1361,7 +1544,7 @@ mod tests {
             .unwrap();
         }
         drop(conn);
-        crate::db::set_last_alerted(&db, "gone", 12345);
+        crate::db::set_last_alerted(&db, "node-a", "gone", 12345);
 
         let live = vec!["kept".to_string()];
         let removed = crate::db::prune_missing_services(&db, "node-a", &live);
@@ -1370,7 +1553,7 @@ mod tests {
         let names: Vec<String> = crate::db::down_services(&db)
             .unwrap()
             .into_iter()
-            .map(|(n, id, _)| format!("{n}/{id}"))
+            .map(|(n, id, _, _)| format!("{n}/{id}"))
             .collect();
         assert!(names.contains(&"node-a/kept".to_string()), "{names:?}");
         assert!(!names.iter().any(|x| x.ends_with("/gone")), "the deleted row must be gone: {names:?}");
@@ -1378,7 +1561,7 @@ mod tests {
             names.contains(&"other/theirs".to_string()),
             "another node's rows are never judged against this config: {names:?}"
         );
-        assert_eq!(crate::db::last_alerted(&db, "gone"), None, "the stamp goes with the row");
+        assert_eq!(crate::db::last_alerted(&db, "node-a", "gone"), None, "the stamp goes with the row");
 
         std::fs::remove_dir_all(&dir).ok();
     }

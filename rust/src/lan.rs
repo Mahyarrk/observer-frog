@@ -118,7 +118,8 @@ pub fn parse_head(body: &[u8], from: SocketAddr) -> Option<Head> {
     let dashboard_port = v
         .get("dashboard_port")
         .and_then(|x| x.as_u64())
-        .map(|p| p as u16)
+        // A port is 16 bits; a cast would wrap 65536 into 0 and point pairing at the wrong listener.
+        .and_then(|p| u16::try_from(p).ok())
         .or_else(|| {
             reachable_url
                 .rsplit(':')
@@ -128,7 +129,7 @@ pub fn parse_head(body: &[u8], from: SocketAddr) -> Option<Head> {
     Some(Head {
         name: v.get("name").and_then(|x| x.as_str()).unwrap_or("").to_string(),
         url: reachable_url,
-        report_port: v.get("report_port").and_then(|x| x.as_u64()).map(|p| p as u16),
+        report_port: v.get("report_port").and_then(|x| x.as_u64()).and_then(|p| u16::try_from(p).ok()),
         version: v.get("version").and_then(|x| x.as_str()).unwrap_or("").to_string(),
         dashboard_tls,
         dashboard_port,
