@@ -4005,6 +4005,13 @@
         rt.placeholder = isHead ? 'not used while this machine is the head' : 'http://127.0.0.1:8771';
       }
 
+      // Settings refreshes on a timer, and it must not fight the operator. Focus was the old test,
+      // and it fails for a checkbox: tapping one does not leave it focused, so the next refresh wrote
+      // the server's value back and the box appeared to untick itself. What matters is whether the
+      // form has unsaved edits, not where the caret is.
+      let settingsDirty = false;
+      function markSettingsDirty() { settingsDirty = true; }
+
       async function loadSettings() {
         let d;
         try {
@@ -4027,23 +4034,25 @@
         set('set-db', d.db_path);
         // This runs on a timer now, so it must not fight the operator: never overwrite a field
         // that has focus, and never rewrite a value that is already correct (that moves the caret).
-        const serve = document.getElementById('set-serve');
-        if (serve && document.activeElement !== serve && serve.checked !== !!d.serve) {
-          serve.checked = !!d.serve;
-        }
-        const rt = document.getElementById('set-report-to');
-        if (rt && document.activeElement !== rt && rt.value !== (d.report_to || '')) {
-          rt.value = d.report_to || '';
-        }
-        syncRoleFields();
-        const iv = document.getElementById('set-interval');
-        if (iv && document.activeElement !== iv && iv.value !== String(d.poll_interval)) {
-          iv.value = d.poll_interval;
-        }
-        const auto = document.getElementById('set-autostart');
-        if (auto) {
-          auto.checked = !!d.autostart;
-          auto.disabled = !d.autostart_supported;
+        // An unsaved edit wins over anything the server says until it is saved or abandoned.
+        if (!settingsDirty) {
+          const serve = document.getElementById('set-serve');
+          if (serve && serve.checked !== !!d.serve) serve.checked = !!d.serve;
+          const rt = document.getElementById('set-report-to');
+          if (rt && rt.value !== (d.report_to || '')) rt.value = d.report_to || '';
+          syncRoleFields();
+          const iv = document.getElementById('set-interval');
+          if (iv && iv.value !== String(d.poll_interval)) iv.value = d.poll_interval;
+          const auto = document.getElementById('set-autostart');
+          if (auto) {
+            auto.checked = !!d.autostart;
+            auto.disabled = !d.autostart_supported;
+          }
+        } else {
+          // Keep the dependent fields honest even while the operator is editing.
+          syncRoleFields();
+          const auto = document.getElementById('set-autostart');
+          if (auto) auto.disabled = !d.autostart_supported;
         }
         // The three-way choice is a view over one string: loopback, wildcard, or a specific address.
         const bindAddr = document.getElementById('set-bind-address');
@@ -4537,6 +4546,7 @@
           const d = await r.json();
           if (!d.ok) { note(d.error || 'save failed'); return; }
           note(okMsg + ' — live now');
+          settingsDirty = false;
           await loadSettings();
           // The role decides whether the node bar means anything, so re-read it after a change.
           if (typeof loadNodes === 'function') await loadNodes();
@@ -5545,6 +5555,12 @@
         // is not, and that is already known at the moment of the click.
         const serveBox = document.getElementById('set-serve');
         if (serveBox) serveBox.addEventListener('change', syncRoleFields);
+        // Any edit to this view counts as unsaved until a save succeeds, so the live refresh in
+        // loadSettings stops writing the server's value over the operator's.
+        const settingsView = document.getElementById('view-settings');
+        if (settingsView) {
+          ['input', 'change'].forEach((evt) => settingsView.addEventListener(evt, markSettingsDirty, true));
+        }
         on('set-save-role', () => saveSettings({
           listen: document.getElementById('set-serve').checked,
           report_to: document.getElementById('set-report-to').value.trim(),
