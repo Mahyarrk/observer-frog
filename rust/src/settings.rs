@@ -540,7 +540,10 @@ pub fn add_custom_service(
         format!("name = \"{}\"", name.replace('"', "")),
         "group = \"Custom\"".to_string(),
         "probe = \"http\"".to_string(),
-        format!("target = \"http://{{host}}:{port}{path_part}\""),
+        // Loopback, like every shipped entry and every discovered one. A `{host}` placeholder
+        // used to be written here and nothing ever substituted it, so a custom check could only
+        // ever report "host not found".
+        format!("target = \"http://127.0.0.1:{port}{path_part}\""),
         format!("ports = \"{port}\""),
     ];
     if contains.is_empty() {
@@ -1184,6 +1187,22 @@ mod proxy_roundtrip_tests {
         assert_eq!(s.http_proxy, "192.0.2.10:8080");
         assert_eq!(s.socks_proxy, "192.0.2.10:1080");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_custom_http_check_targets_loopback_not_a_placeholder() {
+        // `{host}` was written here and never substituted anywhere, so the probe dialled a host
+        // literally named "{host}" and answered "host not found" for ever.
+        let dir = tempfile::tempdir().unwrap();
+        let f = dir.path().join("c.toml");
+        std::fs::write(&f, "").unwrap();
+        add_custom_service(&f, "my check", 8770, "/api/health", "ok").unwrap();
+        let text = std::fs::read_to_string(&f).unwrap();
+        assert!(text.contains("http://127.0.0.1:8770/api/health"), "{text}");
+        assert!(!text.contains("{host}"), "{text}");
+        let cfg = crate::config::load(Some(&f)).expect("the block parses");
+        let svc = cfg.services.iter().find(|s| s.id == "my-check").expect("service present");
+        assert_eq!(svc.target, "http://127.0.0.1:8770/api/health");
     }
 
     #[test]
