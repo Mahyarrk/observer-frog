@@ -675,9 +675,13 @@ pub fn load(path: Option<&Path>) -> Result<Config, ConfigError> {
             Some(b) => b,
             None => bool_of(serve_cfg.and_then(|t| t.get("enabled")), true),
         },
+        // Wide by default. The dashboard refuses to open until the default password is replaced, so
+        // binding to every interface is not an open door; and a loopback-only default meant a fresh
+        // install was invisible to the phone, the other machines and the head, which is the whole
+        // point of the program.
         bind: match serve_cfg.and_then(|t| t.get("bind")) {
             Some(v) => str_of(Some(v)),
-            None => "127.0.0.1".to_string(),
+            None => "0.0.0.0".to_string(),
         },
         port: match int_of(serve_cfg.and_then(|t| t.get("port"))) {
             0 => DEFAULT_PORT,
@@ -769,6 +773,39 @@ impl Watcher {
             }
         }
         &self.config
+    }
+}
+
+#[cfg(test)]
+mod default_tests {
+    use super::*;
+
+    /// A fresh install is reachable, and starts on its own.
+    ///
+    /// Both defaults drifted: the shipped example bound loopback, so a new machine was invisible to
+    /// the phone and to its head until someone opened Settings, and installation was a second command
+    /// people forgot. These are the defaults a new install ships with, asserted rather than described.
+    #[test]
+    fn a_fresh_config_binds_everywhere_and_serves() {
+        let dir = std::env::temp_dir().join(format!("of-defaults-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.toml");
+        let _ = std::fs::remove_file(&path);
+
+        assert!(write_default_if_absent(&path), "a clean path gets a config");
+        let written = std::fs::read_to_string(&path).unwrap();
+        assert!(written.contains("bind = \"0.0.0.0\""), "the shipped example must bind wide: {written}");
+
+        let cfg = load(Some(&path)).expect("the written file parses");
+        assert_eq!(cfg.bind, "0.0.0.0", "a fresh install listens on every interface");
+        assert!(cfg.serve, "a fresh install serves");
+
+        // And with no key at all, the code falls back to the same answer.
+        std::fs::write(&path, "[node]\nid = \"n\"\n").unwrap();
+        let bare = load(Some(&path)).expect("a bare file parses");
+        assert_eq!(bare.bind, "0.0.0.0", "the fallback must match the example");
+
+        std::fs::remove_dir_all(&dir).ok();
     }
 }
 

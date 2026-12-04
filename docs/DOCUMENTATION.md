@@ -67,9 +67,17 @@ mv of-linux-x86_64 ~/.local/bin/observer-frog
 ~/.local/bin/observer-frog --version
 ```
 
-A first run with no config serves `http://127.0.0.1:8770/` and writes a default config so there is
-something to edit. CPU, memory, disk and uptime appear immediately and you start with no services,
-which is a working install, not an empty one.
+A first run with no config writes a default config, listens on **every interface**, and **installs
+itself**, so the machine starts reporting again after a reboot without a second command. CPU, memory,
+disk and uptime appear immediately and you start with no services, which is a working install, not an
+empty one.
+
+Two defaults worth knowing, because both changed from what earlier versions shipped:
+
+| Setting | Default | Why |
+|---|---|---|
+| `bind` | `0.0.0.0` | a fresh install is reachable from the phone and from its head; the dashboard stays shut until the default password is replaced, so this is not an open door |
+| autostart | on | `install` runs by itself on the first run; `--no-install` opts out for a throwaway run |
 
 #### On Windows
 

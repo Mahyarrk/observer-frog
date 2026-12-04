@@ -16,9 +16,10 @@ name = ""                   # blank = this machine's hostname
 
 [serve]
 enabled = true
-# 127.0.0.1 keeps the dashboard on this machine. 0.0.0.0 makes it reachable from your network, which
-# is what a phone installing the PWA needs -- put it behind TLS or a VPN if you do that.
-bind = "127.0.0.1"
+# Every interface, so the phone, the other machines and the head can reach a fresh install without a
+# trip to Settings. The dashboard stays shut until you replace the default password, so this is not an
+# open door; use 127.0.0.1 instead if you want it on one machine only.
+bind = "0.0.0.0"
 port = 8770
 # A second plain-HTTP listener, used only for reports from other machines. They are LAN boxes that
 # should not have to manage certificates, while this port can carry TLS for your phone.

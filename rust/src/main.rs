@@ -188,8 +188,9 @@ commands:
   install    run this binary at boot (LaunchAgent on macOS, user unit on Linux)
   uninstall  remove autostart, the binary, and everything it stored (--keep-data keeps the data)
   report     one-shot: probe this machine and post to a head
-  serve      serve, report, or both — decided by `serve` and `report_to` in the config
-               (the default when no command is given)
+  serve      serve, report, or both, decided by `serve` and `report_to` in the config
+               (the default when no command is given). A first run writes the config and
+               installs autostart; --no-install runs once without persisting
 
 serve options:
   --bind ADDR       address to bind (default 127.0.0.1)
@@ -473,8 +474,25 @@ fn cmd_serve(cfg: &config::Config, args: &[String], config_path: Option<PathBuf>
     // Serving works without one, but the unit a user installs needs a file, and an operator staring
     // at an empty directory has no way to know the defaults.
     let first_config = config_path.clone().unwrap_or_else(config::default_path);
-    if config::write_default_if_absent(&first_config) {
+    let wrote_config = config::write_default_if_absent(&first_config);
+    if wrote_config {
         println!("wrote a default config to {}", first_config.display());
+    }
+    // A fresh install installs itself. Autostart is on by default, so the first run is the whole
+    // setup: otherwise "installed" meant copying a file and then remembering a second command, and
+    // a machine that forgot it looked exactly like a machine that had never been set up.
+    // `--no-install` keeps the old one-shot behaviour for a run you do not want to persist.
+    if wrote_config && !has(args, "--no-install") && config_path.is_none() {
+        match observer_frog::install::is_installed(&cfg) {
+            true => {}
+            false => {
+                println!("installing so it starts again on its own...");
+                let rc = observer_frog::install::install(&cfg, Some(&first_config));
+                if rc != 0 {
+                    eprintln!("could not install autostart; run `observer-frog install` yourself");
+                }
+            }
+        }
     }
     if let Some(b) = flag(args, "--bind") {
         cfg.bind = b.to_string();
