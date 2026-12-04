@@ -1,4 +1,13 @@
 //! CLI entry point: `observer-frog [status|config|catalog|add|metrics|serve]`.
+//!
+//! On Windows the same exe is also the wizard. Which one you get depends on how it was started, and
+//! `wants_wizard` holds that rule.
+//!
+//! The subsystem is deliberately left as the console default rather than switched to `windows`. A
+//! windowed subsystem would hide every `println!` in the CLI, and this binary is a server and a tool
+//! as well as a wizard. The cost is a console window behind the wizard on a double-click, which is
+//! visible but harmless, and it can be hidden at runtime once the GUI can be shown without one.
+#![cfg_attr(windows, windows_subsystem = "console")]
 
 use observer_frog::{catalog, config, db, metrics};
 use std::path::PathBuf;
@@ -7,7 +16,54 @@ const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    // One binary, two front doors. A double-click on Windows gets the wizard; anything typed, on any
+    // platform, gets the command line. `wants_wizard` holds that rule and is tested.
+    #[cfg(windows)]
+    {
+        if wants_wizard(&args) {
+            // A windowed build has no console, so a run started from a terminal must attach to its
+            // parent's or its output goes nowhere.
+            attach_parent_console();
+            std::process::exit(observer_frog::wizard::run());
+        }
+        attach_parent_console();
+    }
     std::process::exit(run(&args));
+}
+
+/// Give a windowed build the console its parent already owns.
+///
+/// With `windows_subsystem = "windows"` the process starts with no console, so `println!` from a
+/// terminal run would vanish and the CLI would look like it hung. Attaching to the parent's console
+/// restores it, and fails harmlessly on a double-click where there is no parent console.
+#[cfg(windows)]
+fn attach_parent_console() {
+    use windows_sys::Win32::System::Console::{AttachConsole, ATTACH_PARENT_PROCESS};
+    unsafe {
+        AttachConsole(ATTACH_PARENT_PROCESS);
+    }
+}
+
+// No-op elsewhere: nothing to attach, and the function still needs to exist for the call site.
+#[cfg(not(windows))]
+#[allow(dead_code)]
+fn attach_parent_console() {}
+
+/// Should this launch show the wizard instead of running the CLI?
+///
+/// The rule is deliberately narrow, because the command line is the product on Linux and macOS and
+/// nobody's script may suddenly open a window. A wizard needs all of: Windows, no arguments at all,
+/// and a desktop session to draw on. Anything else is the CLI, unchanged.
+pub fn wants_wizard(args: &[String]) -> bool {
+    if !cfg!(windows) {
+        return false;
+    }
+    if !args.is_empty() {
+        return false;
+    }
+    // A service started by Task Scheduler has no interactive desktop; a window there would be
+    // invisible and would block forever.
+    std::env::var_os("SESSIONNAME").is_some()
 }
 
 fn flag<'a>(args: &'a [String], name: &str) -> Option<&'a str> {
@@ -544,4 +600,37 @@ fn cmd_serve(cfg: &config::Config, args: &[String], config_path: Option<PathBuf>
         _ => None,
     };
     observer_frog::runtime::run(cfg, config_path, tls)
+}
+
+#[cfg(test)]
+mod wizard_tests {
+    use super::*;
+
+    /// The command line must never be replaced by a window.
+    ///
+    /// Adding a GUI to a binary that is also a server and a CLI is the risky part of this version,
+    /// not the GUI itself. A script that runs `observer-frog install` must keep getting output on
+    /// stdout, and on Linux and macOS there is no wizard at all.
+    #[test]
+    fn any_argument_means_the_cli() {
+        for cmd in ["install", "uninstall", "serve", "status", "catalog", "discover", "--version", "--help"] {
+            let args: Vec<String> = vec![cmd.to_string()];
+            assert!(!wants_wizard(&args), "{cmd} must run as a command, not open a window");
+        }
+    }
+
+    #[test]
+    fn an_empty_command_line_is_the_only_candidate_for_a_wizard() {
+        // On this build there is no Windows, so even an empty line is the CLI. The assertion is about
+        // the platform gate, which is what keeps a Linux service from trying to draw.
+        assert!(!wants_wizard(&[]), "this build is not Windows");
+    }
+
+    #[test]
+    fn the_wizard_decision_is_platform_gated() {
+        // Encoded so a future refactor cannot remove the cfg check by accident: with arguments it is
+        // always false everywhere, on every platform.
+        let args = vec!["serve".to_string()];
+        assert!(!wants_wizard(&args));
+    }
 }

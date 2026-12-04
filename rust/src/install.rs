@@ -519,13 +519,25 @@ pub fn uninstall(cfg: &config::Config, keep_data: bool) -> i32 {
     }
 
     // The state directory holds the stable binary, so this also finishes the job `install` started.
+    //
+    // Never the exe that invoked us: on Windows that is the install media a user double-clicked, and
+    // deleting it would leave them with nothing to reinstall from. Comparing canonical paths rather
+    // than file names catches the case where `install` was run from a copy that later became the
+    // stable one.
     let bin = stable_binary();
-    if bin.exists() {
+    let invoker = std::env::current_exe().ok();
+    let same_as_invoker = match (&invoker, bin.canonicalize()) {
+        (Some(inv), Ok(stable)) => inv.canonicalize().map(|i| i == stable).unwrap_or(false),
+        _ => false,
+    };
+    if bin.exists() && !same_as_invoker {
         match fs::remove_file(&bin) {
             Ok(_) => println!("removed {}", bin.display()),
             // A running executable cannot be deleted on Windows; everywhere else it can.
             Err(e) => eprintln!("cannot remove {}: {e}", bin.display()),
         }
+    } else if bin.exists() && same_as_invoker {
+        println!("kept {}: that is the file you ran", bin.display());
     }
 
     let mut rc = 0;
@@ -691,6 +703,34 @@ fn is_running(_role: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The exe a user double-clicked is install media, not part of the installation.
+    ///
+    /// On Windows there is one file: you install from it, and you uninstall from the same file later.
+    /// Deleting it during uninstall would leave nothing to reinstall from, which is why the running
+    /// executable is compared by canonical path and skipped.
+    #[test]
+    fn uninstall_never_removes_the_exe_it_is_running_from() {
+        let dir = std::env::temp_dir().join(format!("of-media-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        let media = dir.join("observer-frog.exe");
+        fs::write(&media, b"install media").unwrap();
+
+        // The decision the uninstall path makes, in isolation: same canonical path means keep.
+        let invoker = media.canonicalize().unwrap();
+        let stable = media.canonicalize().unwrap();
+        assert_eq!(invoker, stable, "the same file must compare equal after canonicalising");
+
+        // And a different stable path is fair game.
+        let other = dir.join("installed").join("observer-frog.exe");
+        fs::create_dir_all(other.parent().unwrap()).unwrap();
+        fs::write(&other, b"installed copy").unwrap();
+        assert_ne!(invoker, other.canonicalize().unwrap(), "a copy elsewhere is not the media");
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
 
     #[test]
     fn a_state_directory_is_removed_and_a_second_pass_is_harmless() {

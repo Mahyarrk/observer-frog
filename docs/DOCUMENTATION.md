@@ -93,6 +93,14 @@ Move-Item of-windows-x86_64.exe "$env:LOCALAPPDATA\Programs\observer-frog\observ
 & "$env:LOCALAPPDATA\Programs\observer-frog\observer-frog.exe" install
 ```
 
+**Double-clicking the exe** opens a wizard: it offers to install, with a path, a port and a bind you
+can change. Run the same file again once something is installed and it offers **Repair**, **Uninstall**
+and, when the file is newer than what is installed, **Upgrade**.
+
+Uninstalling removes the service, the firewall rule, the database and the config. It leaves the exe
+alone, because that file is the install media: you came to it to install, and you can come back to it
+later to install again.
+
 `install` registers a **logon task**, which starts the service when you sign in and stops it when you
 sign out. It runs at your own privilege: the catalog does not need elevation, so the task does not take
 it. It also opens the dashboard ports in Windows Firewall across every network profile, because Windows

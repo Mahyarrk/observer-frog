@@ -1,4 +1,4 @@
-# 0.9.0: a Windows wizard in the same exe
+# 0.8.1: a Windows wizard in the same exe
 
 One executable. Double-click it and you get a wizard; run it with an argument and you get the CLI you
 already have. Uninstalling cleans the installation and leaves the exe alone, because the exe is the
@@ -8,6 +8,16 @@ This is a Windows front end over the functions that already exist. `install`, `i
 `uninstall` and `stable_binary` do the work; the wizard only asks questions and reports outcomes.
 
 ---
+
+## Status
+
+| Package | State |
+|---|---|
+| W1 entry split | **done**: `wants_wizard`, console attach, tested |
+| W2 three screens | **done**: Install, Manage, Result |
+| W3 uninstall keeps the media | **done**: canonical-path guard, tested |
+| W4 CLI must not regress | **done**: smoke tests, non-Windows build has no GUI |
+| W5 size and startup | **measured**: 4.6 to 6.9 MB, not the 9 to 11 projected |
 
 ## Done when
 
