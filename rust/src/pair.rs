@@ -130,6 +130,20 @@ pub fn approve(db_path: &Path, id: i64) -> Result<String, String> {
         return Err(format!("that token is already assigned to {other}; each machine needs its own"));
     }
 
+    // Two machines that both kept the default `[node] id = "local"` would otherwise fight over one
+    // row: the second approval replaces the first machine's token and the first starts failing its
+    // reports with no explanation. Refuse, and say which id is taken.
+    let holder: Option<String> = conn
+        .query_row("SELECT token_sha256 FROM nodes WHERE node_id = ?1", (&node_id,), |r| r.get(0))
+        .ok();
+    if let Some(existing) = holder {
+        if existing != token_sha256 {
+            return Err(format!(
+                "node id {node_id} is already used by another machine; give this one its own [node] id"
+            ));
+        }
+    }
+
     let now = db::now();
     let display = if name.trim().is_empty() { node_id.clone() } else { name.clone() };
     conn.execute(
@@ -460,5 +474,29 @@ mod tests {
         request(&db, "b", "", "same", "192.0.2.2", 30).unwrap();
         let err = approve(&db, pending(&db)[0]["id"].as_i64().unwrap()).unwrap_err();
         assert!(err.contains("already assigned"), "got: {err}");
+    }
+
+    /// Two machines that both kept the default `local` id cannot share a roster row.
+    #[test]
+    fn a_node_id_cannot_be_taken_by_a_second_machine() {
+        let db = fresh("nodeid");
+        request(&db, "local", "first", "token-a", "192.0.2.1", 30).unwrap();
+        approve(&db, pending(&db)[0]["id"].as_i64().unwrap()).unwrap();
+        request(&db, "local", "second", "token-b", "192.0.2.2", 30).unwrap();
+        let err = approve(&db, pending(&db)[0]["id"].as_i64().unwrap()).unwrap_err();
+        assert!(err.contains("already used by another machine"), "got: {err}");
+        // The first machine still owns the row and still resolves.
+        assert_eq!(crate::ingest::node_for_token(&db, "token-a").as_deref(), Some("local"));
+        assert!(crate::ingest::node_for_token(&db, "token-b").is_none());
+    }
+
+    /// Re-pairing the same machine with the same token is not a collision.
+    #[test]
+    fn the_same_machine_can_pair_again() {
+        let db = fresh("repair");
+        request(&db, "local", "first", "token-a", "192.0.2.1", 30).unwrap();
+        approve(&db, pending(&db)[0]["id"].as_i64().unwrap()).unwrap();
+        request(&db, "local", "first", "token-a", "192.0.2.1", 30).unwrap();
+        assert!(approve(&db, pending(&db)[0]["id"].as_i64().unwrap()).is_ok());
     }
 }
