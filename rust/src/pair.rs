@@ -69,20 +69,23 @@ pub fn request(db_path: &Path, node_id: &str, name: &str, token: &str, address: 
     if node_id.trim().is_empty() {
         return Err("a pairing request needs the node's id".into());
     }
-    // The endpoint is public by design, so the waiting list needs a ceiling: distinct node ids would
-    // otherwise stack rows without limit and the head would carry them for ever.
+    // The endpoint is public by design, so the waiting list needs a ceiling. All three steps are in
+    // one transaction: a count taken before the delete let two machines both see room, and a tail
+    // restarting against a full queue could not replace its own stale request.
     const MAX_PENDING: i64 = 32;
     let digest = crate::ingest::token_digest(token);
-    let conn = db::connect(db_path).map_err(|e| e.to_string())?;
-    let waiting: i64 = conn
+    let mut conn = db::connect(db_path).map_err(|e| e.to_string())?;
+    let tx = conn.transaction().map_err(|e| e.to_string())?;
+    tx.execute("DELETE FROM pair_requests WHERE node_id = ?1 AND status = 'pending'", [node_id])
+        .map_err(|e| e.to_string())?;
+    let waiting: i64 = tx
         .query_row("SELECT COUNT(*) FROM pair_requests WHERE status = 'pending'", [], |r| r.get(0))
         .unwrap_or(0);
     if waiting >= MAX_PENDING {
+        // Dropping the transaction undoes the delete, so a refused request changes nothing.
         return Err("too many pairing requests are already waiting; approve or reject one first".into());
     }
-    conn.execute("DELETE FROM pair_requests WHERE node_id = ?1 AND status = 'pending'", [node_id])
-        .map_err(|e| e.to_string())?;
-    conn.execute(
+    tx.execute(
         "INSERT INTO pair_requests (node_id, name, token_sha256, address, interval_s, requested_ts, status) \
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'pending')",
         (
@@ -95,6 +98,7 @@ pub fn request(db_path: &Path, node_id: &str, name: &str, token: &str, address: 
         ),
     )
     .map_err(|e| e.to_string())?;
+    tx.commit().map_err(|e| e.to_string())?;
     Ok(())
 }
 

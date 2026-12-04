@@ -1322,9 +1322,30 @@ fn route(
                 (403, json_ct.clone(), json_bytes(&json!({"ok": false, "error": msg})), false)
             };
 
-            if crate::auth::password_is_set(&app.cfg.db_path)
-                && !crate::auth::verify_password(&app.cfg.db_path, current)
-            {
+            // The same guard the login route uses. `verify_password` is a full bcrypt at cost 12, and
+            // this route ran it outside both the login lock and the login limiter: a session holder
+            // could starve the poller with parallel guesses and probe the current password at will.
+            let verified = if crate::auth::password_is_set(&app.cfg.db_path) {
+                let _gate = app.login_lock.lock().unwrap_or_else(|e| e.into_inner());
+                let peer = peer_key(conn);
+                if let Some(wait) = app.login_limiter.retry_after(&peer) {
+                    return (429, json_ct, json_bytes(&json!({
+                        "ok": false,
+                        "error": format!("too many attempts; try again in {wait} seconds"),
+                        "retry_after": wait,
+                    })), false);
+                }
+                let ok = crate::auth::verify_password(&app.cfg.db_path, current);
+                if ok {
+                    app.login_limiter.clear(&peer);
+                } else {
+                    app.login_limiter.record_failure(&peer);
+                }
+                ok
+            } else {
+                true
+            };
+            if !verified {
                 return failure("the current password is not right");
             }
 
@@ -1630,8 +1651,16 @@ fn route(
                     "ok": false, "error": "both a certificate and a key are required",
                 })), false);
             }
-            match crate::server::store_tls_pair(&app.cfg, cert, key) {
-                Ok((cert_path, key_path)) => {
+            // Staged, not stored: the files go in only once the config that points at them has been
+            // accepted. The other order replaced the pair and then failed on the config, leaving the
+            // node running on its old settings beside a certificate nobody had adopted.
+            let staged = match crate::server::stage_tls_pair(&app.cfg, cert, key) {
+                Ok(s) => s,
+                Err(e) => return (400, json_ct, json_bytes(&json!({"ok": false, "error": e})), false),
+            };
+            let cert_path = app.cfg.db_path.parent().unwrap_or_else(|| std::path::Path::new(".")).join("tls-cert.pem");
+            let key_path = app.cfg.db_path.parent().unwrap_or_else(|| std::path::Path::new(".")).join("tls-key.pem");
+            {
                     let path = crate::settings::target(&app.cfg);
                     let changes = json!({
                         "tls_cert": cert_path.display().to_string(),
@@ -1639,6 +1668,9 @@ fn route(
                     });
                     match crate::settings::apply(&path, &changes) {
                         Ok(_) => {
+                            if let Err(e) = staged.commit() {
+                                return (500, json_ct, json_bytes(&json!({"ok": false, "error": e})), false);
+                            }
                             // The operator just changed the certificate the expiry cache describes, so
                             // a date up to a day old would look like a bug. Re-read on the next wave.
                             db::forget_cert_days(&app.cfg.db_path);
@@ -1650,8 +1682,6 @@ fn route(
                         }
                         Err(e) => (500, json_ct, json_bytes(&json!({"ok": false, "error": e})), false),
                     }
-                }
-                Err(e) => (400, json_ct, json_bytes(&json!({"ok": false, "error": e})), false),
             }
         }
         ("GET" | "HEAD", _) if normalized == "/api/autostart" => {
@@ -2398,11 +2428,11 @@ pub const TLS_MAX_BODY: usize = 64 * 1024;
 /// The order matters. Nothing touches the filesystem until the pair has been proven to parse and to
 /// belong together, so a rejected upload cannot leave a half-written key behind or overwrite a
 /// working certificate with rubbish.
-pub fn store_tls_pair(
+pub fn stage_tls_pair(
     cfg: &crate::config::Config,
     cert_pem: &str,
     key_pem: &str,
-) -> Result<(std::path::PathBuf, std::path::PathBuf), String> {
+) -> Result<StagedTls, String> {
     // A certificate file is public material; a key is not. Both are refused if they look like the
     // wrong kind, because uploading them the wrong way round is the easiest mistake to make and
     // the most damaging one to get wrong.
@@ -2445,17 +2475,73 @@ pub fn store_tls_pair(
 
     let cert_path = dir.join("tls-cert.pem");
     let key_path = dir.join("tls-key.pem");
-    // Rename is atomic within a directory, so a reader never sees a partial file.
-    if let Err(e) = std::fs::rename(&tmp_cert, &cert_path) {
-        let _ = std::fs::remove_file(&tmp_cert);
-        let _ = std::fs::remove_file(&tmp_key);
-        return Err(format!("cannot store the certificate: {e}"));
+    Ok(StagedTls { tmp_cert, tmp_key, cert_path, key_path, committed: false })
+}
+
+/// A pair written beside its destination but not yet in place.
+///
+/// The two files cannot be replaced in one atomic step, so this stages them and swaps only when the
+/// caller is ready. Dropping it uncommitted removes the temporaries, which is what keeps a refused
+/// upload from leaving anything behind.
+pub struct StagedTls {
+    tmp_cert: std::path::PathBuf,
+    tmp_key: std::path::PathBuf,
+    cert_path: std::path::PathBuf,
+    key_path: std::path::PathBuf,
+    committed: bool,
+}
+
+impl Drop for StagedTls {
+    fn drop(&mut self) {
+        if !self.committed {
+            let _ = std::fs::remove_file(&self.tmp_cert);
+            let _ = std::fs::remove_file(&self.tmp_key);
+        }
     }
-    if let Err(e) = std::fs::rename(&tmp_key, &key_path) {
-        let _ = std::fs::remove_file(&tmp_key);
-        return Err(format!("cannot store the key: {e}"));
+}
+
+impl StagedTls {
+    /// Swap both files into place, restoring the previous pair if the second swap fails.
+    ///
+    /// Without the restore, a failure between the two renames left the new certificate beside the
+    /// old key: TLS then failed at the next restart with nothing in the log to explain it.
+    pub fn commit(mut self) -> Result<(std::path::PathBuf, std::path::PathBuf), String> {
+        let old_cert = self.cert_path.with_extension("pem.old");
+        let old_key = self.key_path.with_extension("pem.old");
+        let had_cert = std::fs::rename(&self.cert_path, &old_cert).is_ok();
+        let had_key = std::fs::rename(&self.key_path, &old_key).is_ok();
+        let restore = |had_cert: bool, had_key: bool| {
+            if had_cert {
+                let _ = std::fs::rename(&old_cert, &self.cert_path);
+            }
+            if had_key {
+                let _ = std::fs::rename(&old_key, &self.key_path);
+            }
+        };
+        if let Err(e) = std::fs::rename(&self.tmp_cert, &self.cert_path) {
+            restore(had_cert, had_key);
+            return Err(format!("cannot store the certificate: {e}"));
+        }
+        if let Err(e) = std::fs::rename(&self.tmp_key, &self.key_path) {
+            // Put the old pair back as a unit, so the stored certificate and key still match.
+            let _ = std::fs::remove_file(&self.cert_path);
+            restore(had_cert, had_key);
+            return Err(format!("cannot store the key: {e}"));
+        }
+        let _ = std::fs::remove_file(&old_cert);
+        let _ = std::fs::remove_file(&old_key);
+        self.committed = true;
+        Ok((self.cert_path.clone(), self.key_path.clone()))
     }
-    Ok((cert_path, key_path))
+}
+
+/// Stage and immediately commit: the old shape of `store_tls_pair`, kept for its callers and tests.
+pub fn store_tls_pair(
+    cfg: &crate::config::Config,
+    cert_pem: &str,
+    key_pem: &str,
+) -> Result<(std::path::PathBuf, std::path::PathBuf), String> {
+    stage_tls_pair(cfg, cert_pem, key_pem)?.commit()
 }
 
 /// Parse a PEM certificate chain from a string. Empty or malformed input is refused.

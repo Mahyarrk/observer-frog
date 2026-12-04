@@ -1474,7 +1474,7 @@ starts, and if it cannot, W2 is where the extra dependency is argued for.
 ## The 0.8.0 plan, kept for the reasoning
 
 The first port that is not Unix. Everything below is scoped to make the existing product run on
-Windows, not to add to it. Same binary, same dashboard, same five probe types, same five ways of being
+Windows, not to add to it. Same binary, same dashboard, same six probe types, same five ways of being
 notified, same install/uninstall contract. Where Windows has no equivalent for something, the answer is
 "document the workaround", not "build a new feature".
 
