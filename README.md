@@ -56,23 +56,30 @@ mv of-linux-x86_64 ~/.local/bin/observer-frog
 ~/.local/bin/observer-frog
 ```
 
-Open `http://127.0.0.1:8770/`. You start with no services, which is a working install.
+That single run is the whole setup. It writes a default config, listens on **every interface** so
+your phone and your other machines can reach it, and **installs itself to start on its own**: a
+launch agent on macOS, a user unit on Linux, a logon task on Windows. There is no second command to
+remember.
 
-Then have it come back on its own:
-
-```bash
-observer-frog install
-```
-
-On Linux that writes a user unit, so also let it start before anyone logs in:
+On Linux, one extra step so it starts before anyone logs in:
 
 ```bash
 loginctl enable-linger $USER
 ```
 
-No root and no container. To reach the dashboard from your phone, change the bind address to
-`0.0.0.0` in Settings. Push notifications need more than that, and [the
-documentation](docs/DOCUMENTATION.md#push-on-a-phone) covers it.
+It starts with no services, which is a working install: host metrics appear immediately and you add
+what you want from the dashboard.
+
+The dashboard stays shut until you replace the default password, so binding wide is not an open door.
+If you would rather keep it on one machine, set `bind = "127.0.0.1"` in the config. Push
+notifications need HTTPS as well, and [the documentation](docs/DOCUMENTATION.md#push-on-a-phone)
+covers that.
+
+A run you do not want to persist takes `--no-install`:
+
+```bash
+observer-frog --no-install
+```
 
 Building from source is `git clone`, then `cargo build --release` in `rust/`. First build takes a few
 minutes because SQLite compiles from source.
