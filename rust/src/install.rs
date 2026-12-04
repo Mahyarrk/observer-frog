@@ -599,6 +599,22 @@ pub fn uninstall(cfg: &config::Config, keep_data: bool) -> i32 {
         let _ = std::process::Command::new("schtasks")
             .args(["/End", "/TN", TASK_NAME])
             .output();
+        // `/End` ends the task instance, not every process: one started from a shell, or one that
+        // outlived its task, keeps the exe and the database open and the state directory then cannot
+        // be deleted ("Access is denied", os error 5). Terminate the rest by pid, excluding this
+        // process, which is the one doing the deleting.
+        let me = std::process::id();
+        let _ = std::process::Command::new("taskkill")
+            .args([
+                "/F",
+                "/IM",
+                "observer-frog.exe",
+                "/FI",
+                &format!("PID ne {me}"),
+            ])
+            .output();
+        // Give Windows a moment to release the handles.
+        std::thread::sleep(std::time::Duration::from_millis(600));
         match std::process::Command::new("schtasks")
             .args(["/Delete", "/TN", TASK_NAME, "/F"])
             .output()
