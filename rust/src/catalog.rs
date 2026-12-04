@@ -211,29 +211,47 @@ pub fn instantiate(entry: &Entry, host: &str, port: Option<u16>, instance: &str)
 }
 
 /// Render a Service as the `[[service]]` block a user would paste into config.toml.
+/// Quote a value for a TOML basic string.
+///
+/// Windows process matches carry a backslash (`win-unpacked\Hermes.exe`), and an unescaped one is an
+/// invalid escape sequence: the whole config then fails to parse and the node falls back to defaults.
+fn q(v: &str) -> String {
+    let mut out = String::with_capacity(v.len() + 2);
+    out.push('"');
+    for c in v.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            _ => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
 pub fn to_toml(service: &Service) -> String {
     let mut lines = vec![
         "[[service]]".to_string(),
-        format!("id = \"{}\"", service.id),
-        format!("name = \"{}\"", service.name),
-        format!("group = \"{}\"", service.group),
-        format!("probe = \"{}\"", service.probe),
-        format!("target = \"{}\"", service.target),
+        format!("id = {}", q(&service.id)),
+        format!("name = {}", q(&service.name)),
+        format!("group = {}", q(&service.group)),
+        format!("probe = {}", q(&service.probe)),
+        format!("target = {}", q(&service.target)),
     ];
     if !service.ports.is_empty() {
-        lines.push(format!("ports = \"{}\"", service.ports));
+        lines.push(format!("ports = {}", q(&service.ports)));
     }
     if !service.contains.is_empty() {
-        lines.push(format!("contains = \"{}\"", service.contains));
+        lines.push(format!("contains = {}", q(&service.contains)));
     }
     if service.max_age_s != 0 {
         lines.push(format!("max_age_s = {}", service.max_age_s));
     }
     if !service.field.is_empty() {
-        lines.push(format!("field = \"{}\"", service.field));
+        lines.push(format!("field = {}", q(&service.field)));
     }
     if !service.iface.is_empty() {
-        lines.push(format!("iface = \"{}\"", service.iface));
+        lines.push(format!("iface = {}", q(&service.iface)));
     }
     lines.join("\n")
 }
@@ -307,10 +325,10 @@ mod tests {
             assert!(!here.is_empty(), "{os} would be offered nothing at all");
         }
         // The counts are assertions about today's supported list, not targets. Windows legitimately
-        // has two entries: the product promises to find what it knows, and it knows two things
-        // there. Growing the list is a separate job from this test.
+        // has three entries: the agent, its desktop app and syncthing. Growing the list is a
+        // separate job from this test.
         let count = |os: &str| all.iter().filter(|e| e.runs_on(os)).count();
-        assert_eq!(count("windows"), 2, "Windows supports exactly hermes and syncthing today");
+        assert_eq!(count("windows"), 3, "Windows supports hermes, its desktop app and syncthing today");
         assert!(count("linux") > count("macos"), "Linux runs the most of these");
         // And the tags must be doing something: the macOS-only entries are genuinely absent elsewhere.
         let win: Vec<&Entry> = all.iter().filter(|e| e.runs_on("windows")).collect();
@@ -379,6 +397,26 @@ verify_contains = ""
         assert_eq!(svc2.id, "syncthing-2");
         assert!(svc2.target.contains(":9999"));
         assert_eq!(svc2.ports, "9999");
+    }
+
+    #[test]
+    fn a_windows_path_survives_the_written_block() {
+        // An unescaped backslash is an invalid TOML escape, so the whole config failed to parse and
+        // the node silently fell back to defaults.
+        let dir = tempfile::tempdir().unwrap();
+        let f = dir.path().join("c.toml");
+        let svc = Service {
+            id: "hermes-desktop-win".into(),
+            name: "Hermes Desktop".into(),
+            group: "Agents".into(),
+            probe: "process".into(),
+            target: "win-unpacked\\Hermes.exe".into(),
+            ..Default::default()
+        };
+        std::fs::write(&f, to_toml(&svc)).unwrap();
+        let cfg = crate::config::load(Some(&f)).expect("the block parses");
+        let got = cfg.services.iter().find(|s| s.id == "hermes-desktop-win").unwrap();
+        assert_eq!(got.target, "win-unpacked\\Hermes.exe");
     }
 
     #[test]
