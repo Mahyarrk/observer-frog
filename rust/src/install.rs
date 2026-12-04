@@ -182,14 +182,10 @@ pub fn render(role: &str, binary: &Path, config_path: &Path, log_path: &Path) ->
             .replace("{binary}", &binary.display().to_string())
             .replace("{config}", &config_path.display().to_string()))
     } else if cfg!(windows) {
-        // Not a file to write but a command to run, returned in the same shape so callers and tests
-        // stay platform-agnostic. `/RL LIMITED` keeps the task at the operator's own privilege: the
-        // catalog does not need elevation, so the task must not take it.
-        Ok(format!(
-            "schtasks /Create /TN {} /TR {} /SC ONLOGON /RL LIMITED /F",
-            TASK_NAME,
-            quote_task_command(&binary.display().to_string()),
-        ))
+        // Not a file to write but the argument that registers the task. Returned alone rather than as
+        // a whole command sentence, because embedding it in one and handing that to a shell meant the
+        // nested quotes survived two layers of quoting differently than intended.
+        Ok(quote_task_command(&binary.display().to_string()))
     } else {
         Err(format!("autostart is not implemented on {}", std::env::consts::OS))
     }
@@ -245,23 +241,44 @@ fn activation_argv(unit: &Path, role: &str) -> Vec<Vec<String>> {
     }
 }
 
-/// Run a command through `cmd /C`, which is how `schtasks` is invoked on Windows.
+/// Register the logon task. `tr` is the `/TR` value, passed as its own argument.
+///
+/// No shell: `Command` builds the process argument vector directly, so the exe path and `serve` reach
+/// `schtasks` exactly as written. The previous version wrapped the same text in a `cmd /C` sentence,
+/// and the second round of quoting made `serve` arrive as an unknown option.
 #[cfg(windows)]
-fn run_shell(line: &str) -> Result<(), String> {
-    let out = std::process::Command::new("cmd")
-        .args(["/C", line])
-        .output()
-        .map_err(|e| e.to_string())?;
-    if out.status.success() {
-        return Ok(());
-    }
-    Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
+fn register_task(tr: &str) -> Result<(), String> {
+    run_cmd(
+        "schtasks",
+        &["/Create", "/TN", TASK_NAME, "/TR", tr, "/SC", "ONLOGON", "/RL", "LIMITED", "/F"],
+    )
 }
 
 #[cfg(not(windows))]
-fn run_shell(_line: &str) -> Result<(), String> {
-    Err("run_shell is Windows-only".into())
+fn register_task(_tr: &str) -> Result<(), String> {
+    Err("the scheduled task is Windows-only".into())
 }
+
+/// Run a program with an explicit argument list and report its failure text.
+///
+/// Left available on every platform rather than gated to Windows with its callers: it is a plain
+/// helper with nothing platform-specific in it, and a `cfg` here would mean the next caller on Unix
+/// finds the function absent and has to ungate it. `allow(dead_code)` says the honest thing instead,
+/// that nothing outside the Windows paths calls it today.
+#[allow(dead_code)]
+fn run_cmd(program: &str, args: &[&str]) -> Result<(), String> {
+    let out = std::process::Command::new(program)
+        .args(args)
+        .output()
+        .map_err(|e| format!("cannot run {program}: {e}"))?;
+    if out.status.success() {
+        return Ok(());
+    }
+    let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+    let out_text = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    Err(if err.is_empty() { out_text } else { err })
+}
+
 
 /// Open the dashboard ports in Windows Firewall.
 ///
@@ -360,10 +377,14 @@ pub fn install(cfg: &config::Config, config_path: Option<&Path>) -> i32 {
         }
     };
     if cfg!(windows) {
-        // The task IS the unit, and `render` returned the command that registers it.
-        if let Err(e) = run_shell(&body) {
-            eprintln!("cannot register the scheduled task: {e}");
-            return 1;
+        // The task IS the unit. `body` is the `/TR` payload from `render`, and schtasks takes it as
+        // one argument, so no shell is involved and nothing has to be quoted twice.
+        match register_task(&body) {
+            Ok(()) => println!("registered scheduled task {TASK_NAME}"),
+            Err(e) => {
+                eprintln!("cannot register the scheduled task: {e}");
+                return 1;
+            }
         }
         if let Err(e) = allow_through_firewall(cfg) {
             // Not fatal: the service runs, it is only unreachable. Say so plainly rather than
