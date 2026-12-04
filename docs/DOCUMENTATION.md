@@ -37,6 +37,8 @@ reach for later.
 
 **About the project**
 - [Roadmap and history](#roadmap-and-history)
+- [The 0.8.0 plan](#the-080-plan-kept-for-the-reasoning)
+- [Windows test sheet](#windows-test-sheet)
 - [How this was built](#how-this-was-built)
 - [Honest limits](#honest-limits)
 ---
@@ -892,7 +894,7 @@ One binary. No modes. A node is whatever its two settings say it is at this inst
                                     │ https, session cookie
                     ┌───────────────▼──────────────────────┐
                     │  DASHBOARD listener (:8770)          │
-                    │  server::route() — 37 routes         │
+                    │  server::route(), 37 routes         │
                     └───────────────┬──────────────────────┘
                                     │ one shared App
    ┌────────────────────────────────┼────────────────────────────────┐
@@ -1101,7 +1103,7 @@ Shipped so far:
 published binaries.
 
 Next is 0.8.0, which adds Windows. The gate is met: it builds and runs on real hardware, and the plan
-is in [PLAN-0.8.0.md](PLAN-0.8.0.md). Task Scheduler is not systemd, so the installer is written
+is below, under [The 0.8.0 plan](#the-080-plan-kept-for-the-reasoning). Task Scheduler is not systemd, so the installer is written
 against the machine rather than reasoned about.
 
 ### Deliberately not doing
@@ -1428,6 +1430,622 @@ written. What remains genuinely open is the certificate handshake: whether `rust
 dependency set can read `notAfter` without a new crate, which is the first thing to check when W2
 starts, and if it cannot, W2 is where the extra dependency is argued for.
 ---
+## The 0.8.0 plan, kept for the reasoning
+
+The first port that is not Unix. Everything below is scoped to make the existing product run on
+Windows, not to add to it. Same binary, same dashboard, same five probe types, same five ways of being
+notified, same install/uninstall contract. Where Windows has no equivalent for something, the answer is
+"document the workaround", not "build a new feature".
+
+Two versions after this one are already named, and both constrain the design here: 0.8.1 adds a
+Portainer API connection, 0.8.2 adds Google Drive for backup uploads. Neither is built now, but two
+decisions in this plan exist to keep them cheap later. They are called out where they appear.
+
+---
+
+#### Status
+
+| Package | State |
+|---|---|
+| W1 platform field | **done**, field, filter, 4 entries tagged, 3 tests |
+| W2 install / is_installed / uninstall | **code complete, untested on hardware** |
+| W3 host metrics | done in the spike (`sysinfo::Disks`) |
+| W4 probes | need the Surface: docker and wireguard entries |
+| W5 indefinite pause | **done**, `-1` sentinel, 2 tests |
+| W6 documentation | **done**: install, uninstall, `.bat` recipe, unsigned warning |
+| Hardware test sheet | 12 steps, in this file under [Windows test sheet](#windows-test-sheet) |
+
+#### Done when
+
+1. `observer-frog.exe` runs on a clean Windows 11 machine with no Rust toolchain, no Visual Studio and
+   no admin rights at run time.
+2. `install` registers a logon task, adds the firewall rule, copies the binary, and the dashboard
+   answers on the LAN after the operator signs in.
+3. `is_installed` reports the truth, from the scheduler and from the port, not from a file existing.
+4. `uninstall` removes the task, the rule, the state directory and the binary. `--keep-data` keeps the
+   state and the config, as it does on the other two platforms.
+5. The service catalog offers only what plausibly exists on Windows.
+6. Both roles are exercised on Windows: tail reporting to a Unix head, and head receiving from a
+   Windows tail, with notifications configured in head mode only.
+7. Tested on real hardware. Not "it compiles".
+
+---
+
+#### What is already true
+
+Established on the Surface before this plan was written, with evidence:
+
+| Thing | State |
+|---|---|
+| Cross-compile from the Mac | works: `x86_64-pc-windows-gnu`, mingw-w64, 4.6 MB PE32+ |
+| Runs on real Windows | yes, `--version` and a serving dashboard |
+| Reaches the LAN | yes, 200 from the Mac, once bound and permitted |
+| `localtime_r` | replaced with `localtime_s` |
+| `statvfs` | replaced with `sysinfo::Disks` |
+| Pairing token entropy | `BCryptGenRandom` instead of `/dev/urandom` |
+| Config path | `%APPDATA%\observer-frog\config.toml` |
+| Database path | `%LOCALAPPDATA%\observer-frog\status.db` |
+| Logon task survives session end | proven for a SYSTEM task; the logon variant is the one we ship |
+
+Already fixed and on `main`: the three platform calls above. Nothing else in the port has started.
+
+---
+
+#### Decisions taken, with the reasoning that will not be re-argued
+
+**Logon task, not SYSTEM.** Windows is not a server platform for this product; it will be off, asleep
+or signed out most of the time. A SYSTEM task at boot would be always-on and always-exposed for no
+benefit. The logon task runs as the operator, keeps state in their profile, and needs no elevation to
+run. The cost is accepted deliberately: when the machine signs out, it stops reporting, and the head
+will say so. **The burden of pausing a Windows node is on its operator**, and 0.8.0 gives them the
+tool for it (see W5).
+
+**Catalog is per platform.** The services offered are the ones that exist on the platform looking at
+them. Hermes is verified on the Linux laptop, on the Mac mini, and on the Surface for Windows;
+a card for something that cannot exist is worse than no card, because it reads "down" forever.
+
+**No Windows-specific services.** Service Control Manager and Defender were considered and dropped.
+A Windows card catalog would be a different product. The 23 existing entries, filtered, plus the five
+probe types, is the whole scope.
+
+**No Task Scheduler integration for job monitoring.** A scheduled job on Windows reports in by calling
+`/api/beat/<id>` from a `.bat` file, exactly as a cron job does with `curl`. Documented, not built.
+
+**Privilege does not matter for this catalog.** At user level Windows hides the executable path and
+command line of processes you do not own, which at first looked fatal. It is not: the process probe
+falls back to the process *name* when the command line is empty, and only five catalog entries use
+process probes at all, all of which the user owns. Measured on the Surface: 64 readable process names
+and all 293 services without elevation, against 187 and 295 elevated. The catalog does not need the
+difference.
+
+---
+
+#### W1. Platform field on catalog entries
+
+One field on `catalog::Entry`, defaulting to "all platforms" so no existing entry changes behaviour on
+macOS or Linux.
+
+```toml
+[[catalog]]
+id = "v2raya"
+os = ["linux"]
+```
+
+A missing `os` means everywhere. The picker filters by `std::env::consts::OS`. The `catalog` CLI
+subcommand filters the same way, because a Windows operator reading `observer-frog catalog` and seeing
+`v2raya` is the same lie in text form.
+
+**Cost of getting this wrong:** a Windows user adds Syncthing from the catalog and it works, because
+the entry is http. They add `xray` (process probe, pattern `xray run`) and it can never go up. So the
+filter is about honesty, not capability.
+
+Tagging the 23 existing entries is data work, done against evidence: an entry is `linux` if the service
+is Linux-shaped (systemd unit, `/usr/local/bin` path, Linux-only port), `macos` where the match string
+is a macOS path (`Hermes.app/Contents/MacOS/Hermes`), and untagged where the service genuinely runs
+anywhere (syncthing, ollama, nginx, ssh, terraria).
+
+**For 0.8.1:** the same field is what keeps a Portainer card from appearing on a machine that has no
+Portainer. Nothing to build now, but do not design the filter as a Windows special case.
+
+**For 0.8.2:** the backup file this version produces is the thing that will be uploaded to Drive, so
+nothing about its format may become platform-specific. It is already one `.tar` of config, database,
+TLS pair and VAPID key, and `backup.rs` builds it the same way everywhere. Windows must not add a
+second archive shape; the only Windows-shaped question is file locking, since a running process holds
+the SQLite file and a live backup has to read a consistent snapshot.
+
+#### W2. Install, is_installed, uninstall
+
+`rust/src/install.rs` returns `"autostart is not implemented on {os}"` from three places: `unit_path`,
+`render`, and the service-definition wrapper around them. `install`, `is_installed` and `uninstall`
+already exist and dispatch by platform, so Windows joins them. Verified by grepping the source, not from
+memory.
+
+##### install
+1. Resolve the state directory (`%APPDATA%\observer-frog`) and the binary's stable path inside it.
+2. If there is no config, write the default one, as every platform does.
+3. Copy the running binary to the stable path. **Never over a running one**: on Windows the rename
+   succeeds and the old process keeps serving the replaced file, which reads as "the update did
+   nothing". Write `.new` and rename, which is what the other platforms do.
+4. Register the logon task:
+   ```
+   schtasks /Create /TN "observer-frog" /TR '"<stable>.exe" serve' ^
+     /SC ONLOGON /RU "<user>" /RL LIMITED /F
+   ```
+   `ONLOGON` + `LIMITED` is the decision above. `/IT` is deliberately not used: it requires the task
+   to run only in an interactive session, and the point of the task is to start without one.
+5. Add the firewall rule. **Profile `Any`, not `Private`.** A Windows 11 machine that joins a Wi-Fi
+   network for the first time is categorised `Public`, and a rule scoped to Private then never applies
+   while everything else looks correct. This cost a full diagnosis during the spike; the installer
+   must not repeat it.
+   ```powershell
+   New-NetFirewallRule -DisplayName "observer-frog" -Direction Inbound ^
+     -Protocol TCP -LocalPort <port>,<report_port> -Action Allow -Profile Any
+   ```
+6. Verify by probing `/api/health` on loopback. An installer that reports success without a live
+   probe is the defect that made `is_installed` lie before (see below).
+
+##### is_installed
+Query the scheduler **and** probe the port. A task that exists but whose process is dead is not
+installed, and a process running from a hand-started exe is not installed either. The Settings
+checkbox reads this, and it previously snapped back to "on" after every refresh because it was reading
+a file's existence.
+
+##### uninstall
+Order matters, because the last step deletes the binary that is doing the deleting:
+1. End and delete the task (`schtasks /End`, `/Delete`).
+2. Remove the firewall rule by display name.
+3. Delete the state directory, which holds the stable binary, the database and the keys.
+4. With `--keep-data`, skip step 3 and say what was kept.
+5. Name any copy of the binary outside the state directory rather than deleting it, as on macOS and
+   Linux.
+
+The process cannot delete its own `.exe` while running. Since `uninstall` runs from the stable copy,
+step 3 must either run after the task is gone and tolerate a locked file, or schedule the deletion.
+**This is the one genuinely Windows-shaped problem in the plan** and the implementation should be
+written against the real machine, not reasoned about.
+
+#### W3. Host metrics
+
+`metrics.rs` already has three `disk_usage` implementations after the spike, and `sysinfo` supplies
+CPU, memory, uptime and the network counters. Nothing to add.
+
+Explicitly **not** added: battery level, GPU, temperatures. The other two platforms do not report them
+and this port does not get new features. The existing honest-null behaviour covers the gap.
+
+#### W4. Probes
+
+Counted from the catalog: 23 entries, of which **13 http**, **5 tcp** and **5 process**. There is no
+`docker` probe type. Docker is a *process* entry whose match string is `com.docker.backend`, a macOS
+name. All five types work by construction, with one caveat to verify on hardware:
+
+| Probe | Windows note |
+|---|---|
+| http | unchanged; `sysinfo` and `ureq` are platform-neutral |
+| tcp | unchanged |
+| process | matches on command line, falls back to the process name when the command line is unreadable (this is what makes user-level operation sufficient) |
+| (docker) | Not a probe type: `docker` is a **process** entry matching `com.docker.backend`, which is the macOS daemon name. On Windows the Docker Desktop backend is a different executable, so this entry is tagged macOS-only or given a per-platform match. **Decide with evidence from the Surface.** |
+| wireguard | `wireguard-go` is the userspace process on macOS; Windows uses the WireGuard service. Same problem as docker. The catalog entry already has an optional `iface` fallback for exactly this, and Windows would use the adapter name. |
+
+W1's platform field is the clean answer to both: tag what does not apply, rather than guess a match
+string for a service nobody has installed yet.
+
+#### W5. Pause gets an indefinite option
+
+The pause menu is a dropdown of fixed durations, stored as an absolute deadline, and `paused_ids` only
+counts a pause whose value is in the future. "Indefinite" has to fit that model rather than sit beside
+it.
+
+**The sentinel is `-1`, not `0`.** Checked against the code: `0` already means "resume now" in three
+places, so it cannot also mean "forever".
+
+```rust
+// db.rs set_pause
+if until_ts <= now() {  DELETE the row  }        // any past deadline resumes
+```
+```rust
+// server.rs /api/pause
+if minutes <= 0 { /* resume now */ }
+```
+```js
+// index.html
+setPause(parseInt(b.dataset.min, 10) || 0)       // non-numeric becomes 0 = resume
+```
+
+So the change touches four places, and each needs its own test:
+
+| Place | Change |
+|---|---|
+| `db.rs` `set_pause` | `-1` writes the row instead of deleting it |
+| `db.rs` `paused_ids` | `-1` counts as paused; today any value ≤ now is filtered out |
+| `db.rs` `paused_until` | returns nothing for `-1`, so the card draws no countdown |
+| `index.html` | the option, and the `|| 0` coercion must not swallow it; label reads `paused indefinitely` |
+
+A far-future timestamp is not an alternative: the card renders a countdown, and "paused for 27 years"
+is not a thing a person should read.
+
+This is the one item in 0.8.0 that touches alerting, and it exists because a Windows machine that is
+off most of the day would otherwise page its head on every logout. It is also useful on the other
+platforms for a machine under repair, which is why it belongs in the product rather than in a Windows
+branch.
+
+#### W6. Documentation
+
+- Install and uninstall sections for Windows, in the same wiki shape as the others.
+- The `.bat` recipe for a scheduled job that reports in, next to the cron recipe.
+- An honest note that a logon task stops when the machine signs out, and that the operator should
+  pause the node rather than expect silence.
+- The release notes must say the binary is unsigned. Windows SmartScreen will warn on first run, and
+  an explanation is better than a surprise.
+
+---
+
+#### Tests
+
+Every rule gets a test, as on the other platforms. The Windows-specific ones:
+
+| Test | What it pins |
+|---|---|
+| `a_missing_os_field_means_everywhere` | default behaviour unchanged for macOS and Linux |
+| `the_picker_offers_only_this_platform` | an entry tagged `linux` is absent on Windows |
+| `the_task_command_quotes_a_path_with_spaces` | `C:\Program Files\...` must not split into two arguments |
+| `uninstall_keeps_data_when_asked` | `--keep-data` semantics match the other two platforms |
+| `an_indefinite_pause_never_expires` | the sentinel does not read as expired |
+| `a_timed_pause_still_expires` | the existing behaviour survives the change |
+
+The route-classification test that scans `route()` match arms already catches a new endpoint added
+without a classification, so a Portainer route in 0.8.1 will fail loudly there.
+
+The scheduler and firewall calls cannot be unit-tested honestly. They get a manual verification script
+written against the Surface, and the plan is not done until it passes on hardware.
+
+---
+
+#### Order of work
+
+1. W1 platform field and the tags. Small, and it makes everything after it honest.
+2. W5 pause sentinel. Independent of Windows, and needed before the first Windows tail reports.
+3. W2 install/uninstall against the real machine, one function at a time, verified by hand each time.
+4. W3 and W4 verified on hardware, with the docker and wireguard entries decided by evidence.
+5. W6 documentation, last, so it describes what exists.
+6. Release as 0.8.0 with a third binary, `of-windows-x86_64.exe`, named and documented like the others.
+   The existing two are `of-linux-x86_64` and `of-macos-arm64`, and the install commands depend on
+   those names, so the Windows one follows the same pattern.
+
+---
+
+#### Deliberately not in this version
+
+- A Windows service (as opposed to a logon task). Rejected above.
+- SCM, Defender, Hyper-V or any other Windows-only catalog card.
+- Task Scheduler awareness for job monitoring. A `.bat` that curls is the answer.
+- Battery, GPU or temperature metrics.
+- Code signing. Costs money, needs a certificate, and the honest warning in the docs is enough for a
+  product distributed from GitHub releases.
+
+**Deferred, not cancelled: a GUI installer.** Wanted eventually (a next / choose-path / install wizard),
+but not in 0.8.0. When it comes, the shape is settled: a *thin wrapper* that unpacks the same binary and
+calls the existing `install` code, so the wizard never reimplements the logic. Two facts to remember
+for that version:
+
+- **An unsigned installer looks worse than a zip.** SmartScreen shows a full-screen warning with a
+  hidden "More info" link, so the first impression of a GUI install is a scary dialog. Sign it, or
+  document the warning honestly. A zip a user unpacks never triggers it.
+- **Install per user**, in `%LOCALAPPDATA%\Programs\observer-frog`, which pairs with the logon task
+  and needs no elevation. `C:\Program Files` would need admin on every update.
+- It becomes a fourth build artifact, so the release checklist grows by one verification step.
+
+---
+
+#### Open, to settle with evidence on the Surface
+
+1. Does the logon task start the service when the machine wakes from sleep without a re-login, or only
+   after a real sign-in? This decides whether a sleeping tablet stops reporting.
+2. Can a running `observer-frog.exe` uninstall itself on Windows, or does the binary have to be
+   renamed before deletion? Determines the shape of W2's last step.
+3. Which process name does Docker Desktop actually use on Windows, and does its entry deserve a
+   Windows match string at all?
+
+---
+
+## Windows test sheet
+
+Everything here happens on the **Surface**. The Mac is only needed for a couple of checks and is
+named where it matters. Work top to bottom: each step says what you should see, so a step that looks
+fine but printed the wrong thing is a failure, not a pass.
+
+Some commands need an **Administrator PowerShell**, marked as such. Everything else runs as you.
+
+---
+
+#### Step 0. Get the binary onto the Surface
+
+On the **Mac**, the exe is built at:
+
+```
+~/workspace/github/observer-frog/rust/target/x86_64-pc-windows-gnu/release/observer-frog.exe
+```
+
+Copy it over the network (from the Mac):
+
+```bash
+scp -i ~/.ssh/windows-box \
+  ~/workspace/github/observer-frog/rust/target/x86_64-pc-windows-gnu/release/observer-frog.exe \
+  user@192.0.2.10:C:/Users/you/observer-frog.exe
+```
+
+A Microsoft account often truncates the profile name to five characters.
+
+**Expected:** the file is about 4.6 MB.
+
+---
+
+#### Step 1. First run, no install
+
+On the Surface, in a normal PowerShell:
+
+```powershell
+C:\Users\you\observer-frog.exe --version
+C:\Users\you\observer-frog.exe
+```
+
+**Expected:**
+- `--version` prints `observer-frog 0.7.8`
+- The second command prints a short block: `serving http://127.0.0.1:8770/`, the node name
+  `MyTablet`, `0 service(s), poll every 30s`, and the database path ending in
+  `AppData\Local\observer-frog\status.db`
+- It also warns that you are still on the default password. That is correct at this stage.
+
+Leave it running and open `http://127.0.0.1:8770/` in a browser on the Surface.
+
+**Expected:** the dashboard loads and shows CPU, memory, disk and uptime. You will be asked to sign in
+and change the password; do that now and remember it.
+
+Stop it with `Ctrl+C` before the next step.
+
+---
+
+#### Step 2. Install
+
+```powershell
+C:\Users\you\observer-frog.exe install
+```
+
+**Expected output, roughly:**
+
+```
+wrote a default config to C:\Users\you\AppData\Roaming\observer-frog\config.toml
+installed as C:\Users\you\AppData\Roaming\observer-frog\observer-frog.task (head)
+  binary C:\Users\you\AppData\Roaming\observer-frog\observer-frog.exe
+  config C:\Users\you\AppData\Roaming\observer-frog\config.toml
+```
+
+and no `cannot register the scheduled task` line, and no firewall warning.
+
+**Check what it actually did:**
+
+```powershell
+schtasks /Query /TN "observer-frog" /FO LIST
+Get-NetFirewallRule -DisplayName "observer-frog" | Select DisplayName,Enabled,Profile
+Get-NetTCPConnection -State Listen -LocalPort 8770
+```
+
+**Expected:**
+- the task exists and its **Status is `Running`**
+- the firewall rule exists with **Profile = `Any`** (not `Private`)
+- port 8770 is listening on `0.0.0.0` or `::`
+
+> If the firewall profile reads `Private`, the dashboard will not be reachable from other machines and
+> everything else will look fine. That exact mistake cost a whole diagnosis during development.
+
+---
+
+#### Step 3. Reach it from the Mac
+
+On the Mac:
+
+```bash
+curl -s --max-time 8 http://192.0.2.10:8770/api/health
+```
+
+**Expected:** `{"ok":true,"uptime_s":...}` with HTTP 200.
+
+Then open `http://192.0.2.10:8770/` in the Mac's browser and sign in with the password from step 1.
+
+**Expected:** the Surface's dashboard, showing the Surface's own CPU, memory and disk.
+
+---
+
+#### Step 4. Add a service so a probe actually runs
+
+In the dashboard: **Settings → Services**, and add **Syncthing** if it is not installed, or any service
+you actually run on that machine.
+
+**Expected:** the card appears and its state is either `up` or `down` with a real reason. A card stuck
+at `down` with "not running" for something that *is* running is a probe failure. Note it.
+
+Also check the services dropdown: **`hermes-desktop`, `v2raya`, `docker` and `wireguard` should not be
+offered on Windows.** That is the per-platform catalog working.
+
+---
+
+#### Step 5. Sign out and back in
+
+This is the test the development spike could not do.
+
+1. Sign out of Windows (Start → your avatar → Sign out).
+2. Sign back in.
+3. Wait about 30 seconds after the desktop appears, then on the Mac:
+
+```bash
+curl -s --max-time 8 http://192.0.2.10:8770/api/health
+```
+
+**Expected:** 200 again, without you running anything.
+
+**If it is not listening**, the logon trigger is not firing. Report that. It is the single most
+important unknown in the whole port.
+
+---
+
+#### Step 6. Reboot
+
+Restart the Surface properly, sign in, wait a minute, then from the Mac:
+
+```bash
+curl -s --max-time 8 http://192.0.2.10:8770/api/health
+```
+
+**Expected:** 200 again.
+
+This is the "install once, setup and forget" claim. If step 5 passed and step 6 failed, say so
+separately, because they are different mechanisms.
+
+---
+
+#### Step 7. Pause, including indefinitely
+
+In the dashboard, use the **Pause** dropdown next to the node name.
+
+1. Choose **Until I resume**.
+2. **Expected:** the label reads `Paused · indefinitely`, and it still says that after a page refresh.
+3. Wait two or three minutes. **Expected:** it does not revert on its own.
+4. Choose **Resume now**. **Expected:** the label goes back to `Pause`.
+
+Also try **15 minutes** once, to confirm the timed pause still works and shows a countdown.
+
+---
+
+#### Step 8. Tail mode: Surface reports to the Debian head
+
+This tests pairing, enrolment and reporting, which is most of what the product does.
+
+1. On the Surface dashboard: **Settings → This Node**, and set it to tail mode, pointing at your head.
+   The head's dashboard address is `https://192.0.2.1:8770` and its report port is `8771`.
+2. **Settings → Pairing → Scan**. **Expected:** the head appears in the list with a **Pair** button.
+3. Click **Pair**. The button should change to `pairing…` and then something final. Nothing is a
+   credential until you approve it.
+4. On the **head** (the Debian laptop dashboard), open **Settings → Pairing**. **Expected:** a pending
+   request from the Surface with a tick and a cross. Click the **tick**.
+5. Back on the Surface, wait up to a minute, then check the head's dashboard.
+
+**Expected:** the Surface appears as a node with your chosen display name, and its services show real
+states.
+
+**Record:** the exact text of the pairing button after clicking it, and whether the head listed the
+request. This is the area where a Windows-only bug is most likely.
+
+---
+
+#### Step 9. Head mode: Surface collects on its own
+
+1. On the Surface: **Settings → This Node**, set it to **head** (serving on, no head paired).
+2. Restart the service so the change is clean:
+
+```powershell
+schtasks /End /TN "observer-frog"
+schtasks /Run /TN "observer-frog"
+Start-Sleep 5
+```
+
+3. From the Mac, open the Surface dashboard and confirm the node list shows only the Surface.
+4. If you want to test receiving from another machine, point one of your Unix tails at the Surface's
+   address and pair it the other way round.
+
+**Expected:** the dashboard works as a head, and its own services keep updating.
+
+---
+
+#### Step 10. Uninstall, then uninstall again
+
+```powershell
+C:\Users\you\AppData\Roaming\observer-frog\observer-frog.exe uninstall
+```
+
+**Expected output:** `removed scheduled task observer-frog`, `autostart is off`, and a line naming each
+directory it removed.
+
+**Verify:**
+
+```powershell
+schtasks /Query /TN "observer-frog"
+Get-NetFirewallRule -DisplayName "observer-frog"
+Test-Path C:\Users\you\AppData\Roaming\observer-frog
+Test-Path C:\Users\you\AppData\Local\observer-frog
+```
+
+**Expected:** the first two error with "cannot find", and both paths report `False`.
+
+Run the same uninstall a **second time**.
+
+**Expected:** it does not crash, and says there was nothing to remove. Uninstall must be safe to repeat.
+
+---
+
+#### Step 11. Reinstall and keep the data
+
+Reinstall (step 2), change something you would notice (add a service), then:
+
+```powershell
+C:\Users\you\AppData\Roaming\observer-frog\observer-frog.exe uninstall --keep-data
+```
+
+**Expected:** the task and the firewall rule are gone, but the config and database survive. Verify:
+
+```powershell
+Test-Path C:\Users\you\AppData\Roaming\observer-frog\config.toml
+Test-Path C:\Users\you\AppData\Local\observer-frog\status.db
+```
+
+**Expected:** both `True`.
+
+Reinstall again and confirm the service you added in step 4 is still there.
+
+---
+
+#### Step 12. The job-monitor recipe
+
+Optional, but it proves the `.bat` route documented for Windows.
+
+1. Create `C:\Users\you\beat.bat`:
+
+```bat
+@echo off
+curl -s -X POST http://127.0.0.1:8771/api/beat/probe
+```
+
+2. In the dashboard, add a custom **push monitor** with the id `probe` and a window of a few minutes.
+3. Run the `.bat` by hand.
+4. **Expected:** the card goes `up` with the beat count.
+
+Nothing further needed. Task Scheduler integration is deliberately not part of the product.
+
+---
+
+#### What to send me
+
+For each step, just say **pass** or **fail**, and for anything that fails paste:
+
+1. the command you ran,
+2. the exact output, including any PowerShell error,
+3. what you expected.
+
+Priority order if you run short of time: **step 2** (install), **step 5** (sign-out), **step 6**
+(reboot), **step 8** (pairing as tail). Those four are where the real risk is. Steps 9 to 12 are
+confirmations of behaviour that is already known to work on the other platforms.
+
+---
+
+#### Things that are expected, not bugs
+
+- **SmartScreen warns on the .exe.** It is unsigned. Click More info, then Run anyway.
+- **Nothing is reachable until you sign in**, because the task is a logon task. This is a decision, not
+  a defect: pause the node on the head rather than expecting silence.
+- **The default password warning** on first run, until you change it.
+- **`hermes-desktop`, `docker`, `wireguard`, `v2raya` missing from the Windows dropdown.** Correct by
+  design; their match strings are not Windows ones.
+
+---
+
 ## How this was built
 
 The code was written by AI agents running Hermes Agent, under my direction. I did not type it, and I
