@@ -21,21 +21,22 @@ fn main() {
     #[cfg(windows)]
     {
         if wants_wizard(&args) {
-            // A windowed build has no console, so a run started from a terminal must attach to its
-            // parent's or its output goes nowhere.
-            attach_parent_console();
+            // A double-click should show the wizard and nothing else. The binary keeps the console
+            // subsystem so the CLI can print, so the window is hidden here instead, only on this
+            // path, and only after this process owns it.
+            hide_own_console();
             std::process::exit(observer_frog::wizard::run());
         }
+        // A CLI run started from a terminal needs the parent's console for its output.
         attach_parent_console();
     }
     std::process::exit(run(&args));
 }
 
-/// Give a windowed build the console its parent already owns.
+/// Give a build the console its parent already owns.
 ///
-/// With `windows_subsystem = "windows"` the process starts with no console, so `println!` from a
-/// terminal run would vanish and the CLI would look like it hung. Attaching to the parent's console
-/// restores it, and fails harmlessly on a double-click where there is no parent console.
+/// The console subsystem keeps a terminal launch printing on its own; this matters when the process
+/// was started by something that gave it no console at all.
 #[cfg(windows)]
 fn attach_parent_console() {
     use windows_sys::Win32::System::Console::{AttachConsole, ATTACH_PARENT_PROCESS};
@@ -48,6 +49,27 @@ fn attach_parent_console() {
 #[cfg(not(windows))]
 #[allow(dead_code)]
 fn attach_parent_console() {}
+
+/// Hide the console window this process owns, so a double-click shows only the wizard.
+///
+/// Used only on the wizard path. `GetConsoleWindow` returns the window attached to this process, which
+/// on a double-click is the one Windows created for it, and `ShowWindow(SW_HIDE)` takes it away. A
+/// terminal launch never reaches this, so a CLI run keeps its output.
+#[cfg(windows)]
+fn hide_own_console() {
+    use windows_sys::Win32::System::Console::GetConsoleWindow;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{ShowWindow, SW_HIDE};
+    unsafe {
+        let hwnd = GetConsoleWindow();
+        if !hwnd.is_null() {
+            ShowWindow(hwnd, SW_HIDE);
+        }
+    }
+}
+
+#[cfg(not(windows))]
+#[allow(dead_code)]
+fn hide_own_console() {}
 
 /// Should this launch show the wizard instead of running the CLI?
 ///
