@@ -50,6 +50,17 @@ process_match = "Hermes.app/Contents/MacOS/Hermes"
 notes = "The desktop app. Matched by its bundle path, because the plain name also matches the agent backend and the Python tooling it spawns. Windows and Linux builds use a different executable name and would need their own entry."
 
 [[catalog]]
+id = "hermes-desktop-win"
+os = ["windows"]
+name = "Hermes Desktop"
+group = "Agents"
+probe = "process"
+# The Electron shell's own executable, inside the unpacked app folder. The bare word also matches
+# the Python toolchain the app spawns, which is the mistake the macOS entry already records.
+process_match = "win-unpacked\\Hermes.exe"
+notes = "The desktop app on Windows. Matched by its unpacked-app path, because the plain name also matches the agent processes it spawns."
+
+[[catalog]]
 id = "syncthing"
 os = ["linux", "macos", "windows"]
 name = "Syncthing"

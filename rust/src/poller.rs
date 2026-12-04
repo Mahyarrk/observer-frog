@@ -97,6 +97,18 @@ impl Snapshot {
         self.rows.len()
     }
 
+    /// A process probe's answer for one wave.
+    ///
+    /// The table is a `ps` read, which Windows does not have, so it is empty there and this falls
+    /// back to the probe. Without that every process service on Windows read "not running" for ever.
+    pub fn process_answer(&self, target: &str) -> (bool, String, f64) {
+        if self.rows.is_empty() {
+            let t = probes::probe_process(target);
+            return (t.0 == probes::STATE_UP, t.1, 0.0);
+        }
+        self.match_needle(target)
+    }
+
     /// RSS (MB) for the single process whose executable name is `needle`, or `None` if the name is
     /// ambiguous.
     ///
@@ -217,7 +229,7 @@ pub fn sample(
                     }
                     let svc = &services[i];
                     let (triple, ram) = if svc.probe == "process" {
-                        let (found, cmd, rss) = snap.match_needle(&svc.target);
+                        let (found, cmd, rss) = snap.process_answer(&svc.target);
                         // A process probe may also name an interface, because the same software ships
                         // as a process on one platform and a kernel module on another. This branch
                         // used to answer from the process snapshot alone, so WireGuard on Linux read
@@ -387,5 +399,22 @@ mod ram_tests {
             proc_(900, "/bin/sh -c tail -f /var/log/vocechat.log", 800.0),
         ]);
         assert_eq!(s.rss_for_unique("vocechat"), Some(59.2), "the wrapper must not be summed");
+    }
+
+    /// Windows has no `ps`, so the table is empty there. An empty table has to ask the probe instead
+    /// of reporting every process service as not running.
+    #[test]
+    fn an_empty_process_table_asks_the_probe() {
+        let mut child = std::process::Command::new("sleep")
+            .arg("30")
+            .spawn()
+            .expect("spawn a marker process");
+        let snap = Snapshot::new();
+        // Replace whatever the host returned with the empty table Windows produces.
+        let empty = Snapshot { rows: Vec::new(), ok: snap.ok, excluded: snap.excluded };
+        let (found, detail, _) = empty.process_answer("sleep 30");
+        let _ = child.kill();
+        let _ = child.wait();
+        assert!(found, "the probe should have found the child: {detail}");
     }
 }
