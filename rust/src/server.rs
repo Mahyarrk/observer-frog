@@ -625,11 +625,20 @@ pub enum ListenerRole {
 pub struct ConnMeta {
     pub role: ListenerRole,
     pub peer: Option<std::net::SocketAddr>,
+    /// False when this connection arrived as plain HTTP on a port that also speaks TLS. A login over
+    /// that leg crosses the LAN in the clear, so it is refused rather than silently downgraded.
+    pub secure: bool,
 }
 
 impl ConnMeta {
     pub fn new(role: ListenerRole, peer: Option<std::net::SocketAddr>) -> Self {
-        Self { role, peer }
+        Self { role, peer, secure: false }
+    }
+
+    /// The same connection, known to have been accepted by the TLS wrapper.
+    pub fn secured(mut self) -> Self {
+        self.secure = true;
+        self
     }
 
     /// Local means a request that demonstrably came from this machine's own loopback.
@@ -1275,6 +1284,16 @@ fn route(
             })), true)
         }
         ("POST", p) if p == "/api/auth/login" || p == "/status/api/auth/login" => {
+            // A certificate makes this port answer https as well, and a password typed into the
+            // plain leg would cross the LAN readable. The plain leg stays for diagnostics and for
+            // recovering from a bad certificate; it does not take secrets.
+            if app.tls_enabled.load(std::sync::atomic::Ordering::Relaxed) && !conn.secure {
+                return (403, json_ct, json_bytes(&json!({
+                    "ok": false,
+                    "error": "this machine serves https; sign in over https://",
+                    "needs_https": true,
+                })), false);
+            }
             if req.body.len() > MAX_BODY {
                 return (413, json_ct, json_bytes(&json!({"ok": false, "error": "body too large"})), false);
             }
@@ -2473,10 +2492,22 @@ pub fn listen(
                     std::thread::spawn(move || handle(stream, app, meta));
                 }
                 Some(cfg) => {
+                    // One socket, two protocols. A certificate does not remove plain HTTP: the
+                    // operator uploads one in order to use it, but a dashboard that answers
+                    // nothing at all on http:// reads as a dead machine, and the plain leg is what
+                    // makes a certificate problem diagnosable instead of opaque. The first byte
+                    // decides: 0x16 opens a TLS handshake, anything else is an HTTP request.
                     std::thread::spawn(move || {
-                        let Ok(conn) = rustls::ServerConnection::new(cfg) else { return };
-                        let mut tls = rustls::StreamOwned::new(conn, stream);
-                        handle(&mut tls, app, meta);
+                        let mut first = [0u8; 1];
+                        let peeked = stream.peek(&mut first);
+                        let tls_client = matches!(peeked, Ok(1) if first[0] == 0x16);
+                        if tls_client {
+                            let Ok(conn) = rustls::ServerConnection::new(cfg) else { return };
+                            let mut tls = rustls::StreamOwned::new(conn, stream);
+                            handle(&mut tls, app, meta.secured());
+                        } else {
+                            handle(stream, app, meta);
+                        }
                     });
                 }
             }
