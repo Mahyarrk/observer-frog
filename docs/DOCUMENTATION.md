@@ -851,6 +851,11 @@ always points at the same place.
 answers 404 to
 everything else.
 
+Each machine needs its own `[node] id`. A first run derives one from the hostname
+(`Mahyars-Mac-mini.local` becomes `mahyars-mac-mini-local`) rather than writing the shared `local`,
+because the head keys its roster on that id: two machines with the same id replace each other, which
+shows up as one device in the list, no device picker, and services flickering between them.
+
 The pairing *proposal* is unauthenticated on purpose: the token is not a credential until someone
 approves it. Listing the roster and approving a request both need a session.
 
