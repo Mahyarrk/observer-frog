@@ -782,8 +782,18 @@ echo | openssl s_client -connect HOST:8770 2>/dev/null | openssl x509 -outform P
 openssl verify -CAfile ca.crt live.pem
 ```
 
-Once a certificate is stored, the dashboard port answers HTTPS only. Plain `http://` returns nothing at
-all, which reads exactly like a dead service. The report port is untouched and stays plain.
+Once a certificate is stored, the dashboard port answers **both**. One socket, and the first byte
+decides: `0x16` opens a TLS handshake, anything else is an HTTP request. Plain `http://` therefore keeps
+working, and a page served that way says so on the login screen:
+
+> You are on **http**, so this password crosses the network in the clear. Use **https** unless you are
+> here because the certificate is not working.
+
+It warns rather than refusing, because the plain leg exists for exactly the day the certificate is
+wrong, expired, or not trusted by the phone in front of you. A backup route that will not take the
+password is not a backup route.
+
+The report port is untouched and stays plain.
 
 #### The contact claim
 

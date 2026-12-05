@@ -701,6 +701,16 @@
     .pair-btn:hover { border-color: currentColor; }
     .pair-yes { color: var(--up-color); }
     .pair-no { color: var(--down-color); }
+    .auth-warning {
+      margin: 0 0 14px;
+      padding: 10px 12px;
+      border: 1px solid rgba(240, 180, 92, 0.45);
+      border-radius: 8px;
+      background: rgba(240, 180, 92, 0.12);
+      color: #f0b45c;
+      font-size: 13px;
+      line-height: 1.45;
+    }
     .settings-warning {
       margin: 0; padding: 10px 14px; border-radius: 10px; font-size: 12px; line-height: 1.5;
       background: var(--down-bg); border: 1px solid var(--down-border); color: var(--down-color);
@@ -2255,6 +2265,14 @@
         <button class="auth-btn" type="submit" id="auth-change-btn">Set it and continue</button>
       </form>
 
+      <!-- Present only when the machine serves TLS and this page arrived over plain HTTP. It does not
+           block anything: this leg is the backup route, for the day a certificate is wrong, expired,
+           or not trusted by the device in front of you. -->
+      <p class="auth-warning" id="auth-plain-warning" hidden>
+        You are on <strong>http</strong>, so this password crosses the network in the clear. Use
+        <strong>https</strong> unless you are here because the certificate is not working.
+      </p>
+
       <form id="auth-login-form" hidden>
         <label class="auth-label" for="auth-password">Password</label>
         <input class="auth-input" id="auth-password" type="password" autocomplete="current-password" />
@@ -2969,6 +2987,11 @@
       // it back to hidden. The service worker is never consulted: WebKit kills idle workers in
       // about thirty seconds, so no access decision may depend on one running.
 
+      /// Whether this machine has a certificate loaded. `/api/auth/status` is public, so the gate
+      /// knows before anyone signs in; without it the plain-HTTP warning could not be decided on the
+      /// screen that matters.
+      let servedOverTls = false;
+
       function setChrome(visible) {
         // The header and the poll strip live outside app-shell, so hiding the shell alone left the
         // title bar, the port line and the tabs on screen around the login card.
@@ -2997,6 +3020,13 @@
         shell.hidden = true;
         if (change) change.hidden = mode !== 'change';
         if (login) login.hidden = mode !== 'login';
+        // The server tells us whether a certificate is loaded; this page knows whether it arrived
+        // over TLS. Both true means plain HTTP is the fallback, and that is worth saying out loud.
+        const plainWarn = document.getElementById('auth-plain-warning');
+        if (plainWarn) {
+          const servedTls = window.location.protocol === 'https:';
+          plainWarn.hidden = !(mode === 'login' && !servedTls && servedOverTls);
+        }
         if (hintEl && hint) hintEl.textContent = hint;
         if (noteEl) noteEl.textContent = note || '';
       }
@@ -3016,6 +3046,8 @@
         try {
           const r = await fetch('api/auth/status', { cache: 'no-store' });
           d = await r.json();
+          // Public on purpose: the gate needs to know whether plain HTTP is a fallback here.
+          servedOverTls = !!(d && d.tls_cert);
         } catch (_) {
           // The LAN is unreachable. Neutral message, no names: this used to paint a cached
           // snapshot here, which is the leak F11 reversal removes.
