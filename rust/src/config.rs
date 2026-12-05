@@ -184,6 +184,40 @@ impl Config {
 mod default_config_tests {
     use super::*;
 
+    /// A first run writes the token a tail needs to join a head, and points the config at it.
+    ///
+    /// Without it the pairing request was refused with "neither token_file nor token_env is
+    /// configured", which is a dead end for anyone who installed the binary and nothing else.
+    #[test]
+    fn a_first_run_writes_a_token_and_points_at_it() {
+        let dir = std::env::temp_dir().join(format!("of-token-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("config.toml");
+
+        assert!(write_default_if_absent(&f), "a clean directory gets a config");
+        let text = std::fs::read_to_string(&f).unwrap();
+        assert!(text.contains("token_file = "), "the config names a token: {text}");
+        assert!(!text.contains("# token_file = \"/path/to/token\""), "the line is uncommented");
+
+        let token = dir.join("token");
+        assert!(token.exists(), "the token file is written");
+        let raw = std::fs::read_to_string(&token).unwrap();
+        assert_eq!(raw.trim().len(), 64, "32 bytes of hex");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&token).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600, "a token is owner-only: {mode:o}");
+        }
+
+        // A second run must not replace it: the head stores a digest, so a new token silently
+        // unenrols the machine.
+        assert!(!write_default_if_absent(&f), "an existing config is never overwritten");
+        assert_eq!(std::fs::read_to_string(&token).unwrap(), raw, "the token survives");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// A serving node accepts reports on the next port up unless told otherwise.
     ///
     /// This was absent-key-means-none, which made every fresh install a head nothing could report
@@ -600,7 +634,40 @@ pub fn write_default_if_absent(path: &Path) -> bool {
             return false;
         }
     }
-    fs::write(path, DEFAULT_CONFIG).is_ok()
+    // A tail cannot pair without a token, and pairing is the only way a second machine joins. That
+    // used to mean every operator met "neither token_file nor token_env is configured" and went
+    // hunting for a shell command. Everything else about a first run is automatic; so is this.
+    let text = match ensure_token_file(path) {
+        Some(tf) => DEFAULT_CONFIG.replace(
+            "# token_file = \"/path/to/token\"",
+            &format!("token_file = \"{}\"", tf.display()),
+        ),
+        None => DEFAULT_CONFIG.to_string(),
+    };
+    fs::write(path, text).is_ok()
+}
+
+/// Create this node's report token beside its config, and return the path.
+///
+/// Written once and never regenerated: the head stores a digest of it, so replacing it silently
+/// unenrols the machine from every head it had joined. Returns `None` when there is no randomness
+/// or no directory to write into, which leaves the config exactly as shipped.
+pub fn ensure_token_file(config_path: &Path) -> Option<PathBuf> {
+    let dir = config_path.parent()?;
+    let token_path = dir.join("token");
+    if token_path.exists() {
+        return Some(token_path);
+    }
+    let bytes = crate::auth::random_bytes(32)?;
+    let hex = crate::auth::hex(&bytes);
+    fs::write(&token_path, format!("{hex}\n")).ok()?;
+    // A token is a credential. Owner read and write only, on every platform that has modes.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&token_path, fs::Permissions::from_mode(0o600));
+    }
+    Some(token_path)
 }
 
 /// Read the config, or return defaults when the file does not exist (zero-config boot).
