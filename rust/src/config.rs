@@ -8,7 +8,7 @@ use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-pub const PROBES: &[&str] = &["http", "tcp", "process", "file_age", "file_json", "push"];
+pub const PROBES: &[&str] = &["http", "tcp", "process", "file_age", "file_json", "push", "portainer"];
 pub const SINK_TYPES: &[&str] = &["ntfy", "webhook", "telegram"];
 
 /// The poll interval is bounded because the dead man's switch uses a fixed 300 s threshold. A 10
@@ -184,6 +184,34 @@ impl Config {
 mod default_config_tests {
     use super::*;
 
+    /// A serving node accepts reports on the next port up unless told otherwise.
+    ///
+    /// This was absent-key-means-none, which made every fresh install a head nothing could report
+    /// to and no scan would offer.
+    #[test]
+    fn a_serving_node_gets_a_report_listener_by_default() {
+        let dir = std::env::temp_dir().join(format!("of-reportport-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("c.toml");
+
+        std::fs::write(&f, "[serve]\nenabled = true\nport = 8770\n").unwrap();
+        assert_eq!(load(Some(&f)).unwrap().report_port, Some(8771), "default is port + 1");
+
+        std::fs::write(&f, "[serve]\nenabled = true\nport = 9000\n").unwrap();
+        assert_eq!(load(Some(&f)).unwrap().report_port, Some(9001), "follows the dashboard port");
+
+        std::fs::write(&f, "[serve]\nenabled = true\nport = 8770\nreport_port = 0\n").unwrap();
+        assert_eq!(load(Some(&f)).unwrap().report_port, None, "an explicit 0 still means none");
+
+        std::fs::write(&f, "[serve]\nenabled = true\nport = 8770\nreport_port = 9500\n").unwrap();
+        assert_eq!(load(Some(&f)).unwrap().report_port, Some(9500), "a written value wins");
+
+        std::fs::write(&f, "[serve]\nenabled = false\n").unwrap();
+        assert_eq!(load(Some(&f)).unwrap().report_port, None, "a tail has nothing to report to");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// The defect this guards: `install` told a new user to "start the binary once (it writes
     /// defaults)", and no code path ever wrote one — so a clean machine could not install at all.
     #[test]
@@ -270,7 +298,17 @@ mod route_for_tests {
     }
 }
 
-#[derive(Debug, Clone)]
+/// Where Portainer is, and the key to ask it with.
+///
+/// The key is a path, never the key: a config file with a secret in it is a config file that gets
+/// committed. Portainer's own API keys are created under My account → Access tokens.
+#[derive(Debug, Clone, Default)]
+pub struct Portainer {
+    pub url: String,
+    pub token_file: Option<PathBuf>,
+}
+
+#[derive(Debug, Clone, Default)]
 pub struct Config {
     pub path: Option<PathBuf>,
     pub node_id: String,
@@ -313,6 +351,9 @@ pub struct Config {
     /// A launchd or systemd service gets no login environment, so `token_env` cannot work
     /// unattended. The file must be mode 600; installation warns if it is not.
     pub token_file: Option<PathBuf>,
+    /// Portainer, when this machine runs one. Container states come from its API rather than from a
+    /// socket, so nothing here needs the docker group or a privileged read.
+    pub portainer: Option<Portainer>,
     pub services: Vec<Service>,
     pub sinks: Vec<Sink>,
 }
@@ -626,11 +667,33 @@ pub fn load(path: Option<&Path>) -> Result<Config, ConfigError> {
         Some(v) if !str_of(Some(v)).trim().is_empty() => str_of(Some(v)),
         _ => hostname(),
     };
-    // A port of 0 or an absent key means "no separate report listener".
-    let report_port = match int_of(serve_cfg.and_then(|t| t.get("report_port"))) {
-        0 => None,
-        n if n > 0 && n <= 65535 => Some(n as u16),
-        _ => None,
+    // Resolved here, before the report port, because the documented default for the report port is
+    // "the dashboard port plus one".
+    let dashboard_port = match int_of(serve_cfg.and_then(|t| t.get("port"))) {
+        0 => DEFAULT_PORT,
+        n if n > 0 && n <= 65535 => n as u16,
+        _ => DEFAULT_PORT,
+    };
+    // A serving node also accepts reports, on the next port up, unless the config says otherwise.
+    //
+    // An absent key used to mean "no report listener" as well as an explicit 0. That made every
+    // fresh install a head with no report port: tails had nowhere to send, `/api/heads` filtered it
+    // out of every scan because it only offers machines that advertise one, and the two machines
+    // could never see each other. Explicit 0 still means what it says.
+    let report_port_key = serve_cfg.and_then(|t| t.get("report_port"));
+    let report_port = match report_port_key {
+        None => {
+            if serve_enabled {
+                Some(dashboard_port.saturating_add(1))
+            } else {
+                None
+            }
+        }
+        Some(_) => match int_of(report_port_key) {
+            0 => None,
+            n if n > 0 && n <= 65535 => Some(n as u16),
+            _ => None,
+        },
     };
     let poll_interval = match int_of(raw.get("poll_interval")) {
         0 => DEFAULT_POLL_INTERVAL,
@@ -681,6 +744,21 @@ pub fn load(path: Option<&Path>) -> Result<Config, ConfigError> {
         s => Some(PathBuf::from(s)),
     };
 
+    // Portainer is optional: absent means this machine has none, and the discovery list simply
+    // gains nothing. A url without a key is a misconfiguration worth failing on early.
+    let portainer = match raw.get("portainer").and_then(|v| v.as_table()) {
+        None => None,
+        Some(t) => {
+            let url = str_of(t.get("url")).trim().to_string();
+            if url.is_empty() {
+                None
+            } else {
+                let token_file = t.get("token_file").and_then(|v| v.as_str()).map(PathBuf::from);
+                Some(Portainer { url: url.trim_end_matches('/').to_string(), token_file })
+            }
+        }
+    };
+
     Ok(Config {
         path: if exists { Some(p) } else { None },
         node_id,
@@ -700,15 +778,13 @@ pub fn load(path: Option<&Path>) -> Result<Config, ConfigError> {
             Some(v) => str_of(Some(v)),
             None => "0.0.0.0".to_string(),
         },
-        port: match int_of(serve_cfg.and_then(|t| t.get("port"))) {
-            0 => DEFAULT_PORT,
-            n => n as u16,
-        },
+        port: dashboard_port,
         poll_interval,
         db_path,
         discover,
         report_port,
         report_to,
+        portainer,
         head_name: {
             let n = str_of(raw.get("head_name")).trim().to_string();
             (!n.is_empty()).then_some(n)

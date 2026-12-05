@@ -328,7 +328,7 @@ mod tests {
         // has three entries: the agent, its desktop app and syncthing. Growing the list is a
         // separate job from this test.
         let count = |os: &str| all.iter().filter(|e| e.runs_on(os)).count();
-        assert_eq!(count("windows"), 3, "Windows supports hermes, its desktop app and syncthing today");
+        assert_eq!(count("windows"), 4, "Windows supports hermes, its desktop app, syncthing and portainer today");
         assert!(count("linux") > count("macos"), "Linux runs the most of these");
         // And the tags must be doing something: the macOS-only entries are genuinely absent elsewhere.
         let win: Vec<&Entry> = all.iter().filter(|e| e.runs_on("windows")).collect();

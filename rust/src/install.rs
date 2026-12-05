@@ -1010,6 +1010,7 @@ mod tests {
             path: None,
             node_id: "t".into(),
             node_name: String::new(),
+            portainer: None,
             serve,
             bind: "127.0.0.1".into(),
             port: 8770,

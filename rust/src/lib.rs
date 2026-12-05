@@ -16,6 +16,7 @@ pub mod pair;
 pub mod poller;
 #[cfg(windows)]
 pub mod wizard;
+pub mod portainer;
 pub mod probes;
 pub mod push;
 pub mod runtime;

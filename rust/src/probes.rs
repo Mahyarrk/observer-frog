@@ -673,6 +673,9 @@ pub fn run(service: &crate::config::Service) -> Triple {
         }
         "file_age" => probe_file_age(&service.target, service.max_age_s),
         "file_json" => probe_file_json(&service.target, &service.field, &service.contains),
+        // A container's state, asked of Portainer. The target is `<url>|<container>` and `field`
+        // holds the path to the API key, so the probe needs nothing from the config at run time.
+        "portainer" => probe_portainer(&service.target, &service.field),
         // Handled by `run_with`, which knows where the database is.
         "push" => result(STATE_UNAVAILABLE, "a push monitor needs the beat store", 0),
         other => result(STATE_UNAVAILABLE, &format!("unknown probe {other:?}"), 0),
@@ -680,8 +683,49 @@ pub fn run(service: &crate::config::Service) -> Triple {
     out
 }
 
+/// A container's state as Portainer reports it.
+///
+/// The API call failing is `unavailable`, never `down`: a refused key or an unreachable Portainer
+/// says nothing about whether the container is running.
+fn probe_portainer(target: &str, token_file: &str) -> Triple {
+    let Some((base, name)) = target.split_once('|') else {
+        return result(STATE_UNAVAILABLE, "a portainer probe needs <url>|<container>", 0);
+    };
+    if token_file.trim().is_empty() {
+        return result(STATE_UNAVAILABLE, "no Portainer key is configured", 0);
+    }
+    let token = match crate::portainer::read_token(std::path::Path::new(token_file)) {
+        Ok(t) => t,
+        Err(e) => return result(STATE_UNAVAILABLE, &e, 0),
+    };
+    match crate::portainer::containers(base, &token) {
+        Err(e) => result(STATE_UNAVAILABLE, &e, 0),
+        Ok(list) => match list.iter().find(|c| c.name == name) {
+            Some(c) if c.state.eq_ignore_ascii_case("running") => {
+                result(STATE_UP, &format!("{} running", c.image), 0)
+            }
+            Some(c) => result(STATE_DOWN, &format!("{} is {}", c.image, c.state), 0),
+            None => result(STATE_DOWN, "no such container", 0),
+        },
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    /// Without a key the answer is "cannot ask", never "down": a refused credential says nothing
+    /// about whether the container is running.
+    #[test]
+    fn a_portainer_probe_without_a_key_is_unavailable() {
+        let (state, detail, _) = crate::probes::run(&crate::config::Service {
+            id: "c".into(),
+            probe: "portainer".into(),
+            target: "https://127.0.0.1:9443|web".into(),
+            ..Default::default()
+        });
+        assert_eq!(state, crate::probes::STATE_UNAVAILABLE, "{detail}");
+        assert!(detail.contains("key"), "{detail}");
+    }
+
     /// Existence is not liveness. `if_nametoindex` answered "the name exists", which a down
     /// interface also satisfies, so a dead tunnel read as up.
     #[test]

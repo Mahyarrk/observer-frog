@@ -244,3 +244,15 @@ probe = "process"
 process_match = "tailscale"
 iface = "tailscale0"
 notes = "Mesh VPN daemon. It listens on ephemeral ports, so it is identified by process, with its tunnel interface as a second signal for a userspace-mode install."
+
+[[catalog]]
+id = "portainer"
+os = ["linux", "macos", "windows"]
+name = "Portainer"
+group = "Containers"
+probe = "http"
+scheme = "https"
+default_port = 9443
+verify_path = "/api/status"
+verify_contains = "\"InstanceID\""
+notes = "Container management UI. /api/status is public and names the instance, so the card proves it is Portainer and not whatever else holds 9443. Set [portainer] url and token_file to also list its containers as services."

@@ -23,7 +23,15 @@ bind = "0.0.0.0"
 port = 8770
 # A second plain-HTTP listener, used only for reports from other machines. They are LAN boxes that
 # should not have to manage certificates, while this port can carry TLS for your phone.
-# report_port = 8771
+# Set this explicitly if you want a different port; leaving it out on a serving node uses port + 1,
+# and `report_port = 0` turns the second listener off.
+report_port = 8771
+
+# Portainer, if this machine runs one. Container states then come from its API, and its containers
+# appear in the add list. The key belongs in a file, never here: this file gets committed.
+# [portainer]
+# url = "https://127.0.0.1:9443"
+# token_file = "/home/you/.config/observer-frog/portainer.key"
 
 # ---------------------------------------------------------------- services
 #
