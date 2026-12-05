@@ -259,3 +259,84 @@ default_port = 9443
 verify_path = "/api/status"
 verify_contains = "\"InstanceID\""
 notes = "Container management UI. /api/status is public and names the instance, so the card proves it is Portainer and not whatever else holds 9443. Set [portainer] url and token_file to also list its containers as services."
+
+[[catalog]]
+id = "radicale"
+os = ["linux"]
+name = "Radicale"
+group = "Sync"
+probe = "http"
+default_port = 5232
+verify_path = "/.web"
+# The web interface names itself in its own page; "/" only answers with a redirect stub.
+verify_contains = "Radicale"
+notes = "CalDAV and CardDAV server. Point a calendar client at the same host and port."
+
+[[catalog]]
+id = "adguardhome"
+os = ["linux"]
+name = "AdGuard Home"
+group = "Network"
+probe = "process"
+# Deliberate: the web UI is an unrevealing JavaScript shell with no product name in its body or
+# headers, and every path under /control answers 401 without a session. A phrase-based HTTP check
+# could only accept "any HTML login page", which is how a port number starts pretending to be a
+# product. The binary names itself, so the process does the identifying.
+process_match = "AdGuardHome"
+notes = "DNS filtering. Its setup wizard lives on port 3000; matched by process because the web UI reveals nothing over HTTP and DNS itself is UDP."
+
+[[catalog]]
+id = "caddy"
+os = ["linux"]
+name = "Caddy"
+group = "Web"
+probe = "http"
+default_port = 2019
+verify_path = "/config/"
+# The admin API answers with its own configuration tree and no Server header, so the product name is
+# not available here. This signature is the envelope only its admin endpoint emits.
+verify_contains = "\"apps\""
+notes = "Web server and reverse proxy, checked at its admin endpoint: that proves Caddy itself is alive rather than one of the sites it happens to be serving."
+
+[[catalog]]
+id = "freshrss"
+os = ["linux"]
+name = "FreshRSS"
+group = "Feeds"
+probe = "http"
+default_port = 80
+verify_path = "/i/"
+verify_contains = "FreshRSS"
+notes = "RSS reader. Served by a web server by default, so 80 is where it is installed and /i/ is its login path."
+
+[[catalog]]
+id = "linkding"
+os = ["linux"]
+name = "Linkding"
+group = "Bookmarks"
+probe = "http"
+default_port = 9090
+verify_path = "/login"
+verify_contains = "Linkding"
+notes = "Bookmark manager. Runs its own server, so 9090 is the default with no reverse proxy needed."
+
+[[catalog]]
+id = "navidrome"
+os = ["linux"]
+name = "Navidrome"
+group = "Streaming"
+probe = "http"
+default_port = 4533
+verify_path = "/app/"
+verify_contains = "Navidrome"
+notes = "Music server. The web player is a single-page app under /app/; the root only redirects there."
+
+[[catalog]]
+id = "obsidian"
+os = ["linux"]
+name = "Obsidian"
+group = "Notes"
+probe = "process"
+# A desktop application, not a server: it opens no socket, so there is no port and no page to sign.
+process_match = "obsidian"
+notes = "Desktop notes app. Matched by process because it has no listening port; reads as up whenever the application is open."
