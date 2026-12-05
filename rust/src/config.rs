@@ -240,6 +240,42 @@ mod default_config_tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// A write that does not move the mtime still reloads.
+    ///
+    /// Timestamps have finite resolution, and two writes inside one tick left the stamp identical, so
+    /// a service added from Settings stayed on disk and out of the running config until something
+    /// else touched the file. That is the "0 services" flicker: the wave thread kept its old list.
+    #[test]
+    fn a_same_mtime_write_is_still_seen() {
+        let dir = std::env::temp_dir().join(format!("of-stamp-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("c.toml");
+        std::fs::write(&f, "[serve]\nport = 8770\n").unwrap();
+
+        let mut w = Watcher::new(Some(&f)).unwrap();
+        assert_eq!(w.refresh().services.len(), 0);
+
+        let before = std::fs::metadata(&f).unwrap().modified().unwrap();
+        std::fs::write(
+            &f,
+            "[serve]\nport = 8770\n\n[[service]]\nid = \"added\"\nprobe = \"tcp\"\ntarget = \"127.0.0.1:1\"\n",
+        )
+        .unwrap();
+        // Force the mtime back so only the length differs, which is exactly the case mtime alone
+        // missed.
+        let _ = filetime_set(&f, before);
+        assert_eq!(w.refresh().services.len(), 1, "a longer file is a change, mtime or not");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Set a file's mtime, so a test can build the case timestamps cannot express.
+    fn filetime_set(path: &std::path::Path, when: std::time::SystemTime) -> std::io::Result<()> {
+        use std::fs::OpenOptions;
+        let f = OpenOptions::new().write(true).open(path)?;
+        f.set_modified(when)
+    }
+
     /// A serving node accepts reports on the next port up unless told otherwise.
     ///
     /// This was absent-key-means-none, which made every fresh install a head nothing could report
@@ -939,11 +975,12 @@ pub fn merge_discovery(mut services: Vec<Service>, discover: bool) -> Vec<Servic
     services
 }
 
-/// Holds the current config and swaps it when the file's mtime changes.
+/// Holds the current config and swaps it when the file's stamp changes.
 pub struct Watcher {
     pub config: Config,
     path: Option<PathBuf>,
-    mtime: Option<std::time::SystemTime>,
+    /// `(mtime, length)` of the file as last read. See `stat` for why both.
+    stamp: Option<(Option<std::time::SystemTime>, u64)>,
     pub error: Option<String>,
 }
 
@@ -951,12 +988,25 @@ impl Watcher {
     pub fn new(path: Option<&Path>) -> Result<Self, ConfigError> {
         let config = load(path)?;
         let file = config.path.clone();
-        let mtime = file.as_ref().and_then(|p| fs::metadata(p).ok()).and_then(|m| m.modified().ok());
-        Ok(Self { config, path: file, mtime, error: None })
+        let stamp = file.as_ref().and_then(|p| {
+            let meta = fs::metadata(p).ok()?;
+            Some((meta.modified().ok(), meta.len()))
+        });
+        Ok(Self { config, path: file, stamp, error: None })
     }
 
-    fn stat(&self) -> Option<std::time::SystemTime> {
-        self.path.as_ref().and_then(|p| fs::metadata(p).ok()).and_then(|m| m.modified().ok())
+    /// What the file looks like now: size plus mtime.
+    ///
+    /// mtime alone is not enough. Two writes inside one timestamp tick, or a filesystem with coarse
+    /// resolution, leave the mtime identical and the watcher never reloads — so a service added from
+    /// Settings stayed in the file and out of the running config until something else touched it. The
+    /// length catches the common case (a service block changes the size) without reading the file
+    /// every tick.
+    fn stat(&self) -> Option<(Option<std::time::SystemTime>, u64)> {
+        self.path.as_ref().and_then(|p| {
+            let meta = fs::metadata(p).ok()?;
+            Some((meta.modified().ok(), meta.len()))
+        })
     }
 
     /// Re-read the file when it changes, and merge discovery into the result.
@@ -973,9 +1023,9 @@ impl Watcher {
     /// state disagree — the file said two services, the dashboard said fifteen, and the difference
     /// was whatever happened to be listening at the moment of the scan.
     pub fn refresh(&mut self) -> &Config {
-        let mtime = self.stat();
-        if mtime != self.mtime {
-            self.mtime = mtime;
+        let stamp = self.stat();
+        if stamp != self.stamp {
+            self.stamp = stamp;
             let target = self.path.clone().unwrap_or_else(default_path);
             match load(Some(&target)) {
                 Ok(c) => {
