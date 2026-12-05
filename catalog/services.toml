@@ -99,7 +99,10 @@ group = "Local LLM"
 probe = "http"
 default_port = 1234
 verify_path = "/v1/models"
-verify_contains = "\"object\":\"list\""
+# Matched against the raw body, and LM Studio pretty-prints its JSON: `"object": "list"` has a
+# space after the colon, so the compact spelling never matched and the entry was invisible to
+# discovery even with the server answering 200.
+verify_contains = "\"object\""
 notes = "Local LLM server, OpenAI-compatible /v1/models. Normally started by hand."
 
 [[catalog]]
