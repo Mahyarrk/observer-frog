@@ -184,6 +184,28 @@ impl Config {
 mod default_config_tests {
     use super::*;
 
+    /// Two fresh machines must not share a node id. `local` was the default for every install, so
+    /// the second tail to report replaced the first on the head: one device, no picker, services
+    /// flickering as the two overwrote each other.
+    #[test]
+    fn a_fresh_config_names_the_machine_not_local() {
+        let dir = std::env::temp_dir().join(format!("of-nodeid-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("config.toml");
+
+        write_default_if_absent(&f);
+        let cfg = load(Some(&f)).unwrap();
+        assert_ne!(cfg.node_id, "local", "a fresh config must not claim the shared id");
+        assert_eq!(cfg.node_id, slug_id(&hostname()), "it is derived from the hostname");
+
+        // A hostname becomes something a roster can read.
+        assert_eq!(slug_id("Mahyars-Mac-mini.local"), "mahyars-mac-mini-local");
+        assert_eq!(slug_id("Mahyar-Linux"), "mahyar-linux");
+        assert_eq!(slug_id("---"), "local", "nothing usable falls back");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// A first run writes the token a tail needs to join a head, and points the config at it.
     ///
     /// Without it the pairing request was refused with "neither token_file nor token_env is
@@ -463,6 +485,23 @@ pub fn default_db_path() -> PathBuf {
     state_home().join("status.db")
 }
 
+/// A hostname turned into a node id: lowercase, alphanumerics and dashes.
+///
+/// `Mahyars-Mac-mini.local` becomes `mahyars-mac-mini`, which is stable across reboots and readable
+/// in a roster. Falls back to `local` only if the hostname holds nothing usable.
+pub fn slug_id(raw: &str) -> String {
+    let mut out = String::new();
+    for c in raw.chars() {
+        if c.is_ascii_alphanumeric() {
+            out.push(c.to_ascii_lowercase());
+        } else if !out.is_empty() && !out.ends_with('-') {
+            out.push('-');
+        }
+    }
+    let trimmed = out.trim_matches('-').to_string();
+    if trimmed.is_empty() { "local".to_string() } else { trimmed }
+}
+
 pub fn hostname() -> String {
     // sysinfo's hostname is portable and needs no libc call of our own.
     sysinfo::System::host_name().unwrap_or_else(|| "localhost".to_string())
@@ -637,13 +676,14 @@ pub fn write_default_if_absent(path: &Path) -> bool {
     // A tail cannot pair without a token, and pairing is the only way a second machine joins. That
     // used to mean every operator met "neither token_file nor token_env is configured" and went
     // hunting for a shell command. Everything else about a first run is automatic; so is this.
-    let text = match ensure_token_file(path) {
-        Some(tf) => DEFAULT_CONFIG.replace(
+    // The written file names this machine, not a placeholder every install shares.
+    let mut text = DEFAULT_CONFIG.replace("id = \"local\"", &format!("id = \"{}\"", slug_id(&hostname())));
+    if let Some(tf) = ensure_token_file(path) {
+        text = text.replace(
             "# token_file = \"/path/to/token\"",
             &format!("token_file = \"{}\"", tf.display()),
-        ),
-        None => DEFAULT_CONFIG.to_string(),
-    };
+        );
+    }
     fs::write(path, text).is_ok()
 }
 
@@ -724,9 +764,22 @@ pub fn load(path: Option<&Path>) -> Result<Config, ConfigError> {
         sinks.push(as_sink(t, &where_)?);
     }
 
+    // A stable id per machine, not the constant `local`.
+    //
+    // `local` was the default for every install, so two fresh machines held the same node id. The
+    // head keys its roster on that id, so the second machine to report replaced the first: one card
+    // in the list, the device picker hidden because it needs two, and services appearing and
+    // vanishing as the two tails overwrote each other's rows. Two days ago this could not happen,
+    // because a tail had no token until the operator created one, so nobody got as far as pairing a
+    // second fresh install.
     let node_id = match node.and_then(|t| t.get("id")) {
-        Some(v) if !str_of(Some(v)).trim().is_empty() => str_of(Some(v)),
-        _ => "local".to_string(),
+        Some(v) if !str_of(Some(v)).trim().is_empty() => {
+            let given = str_of(Some(v));
+            // An explicit `local` in an existing file is left alone: it is what that machine has
+            // always reported as.
+            given
+        }
+        _ => slug_id(&hostname()),
     };
     // A blank name means "use this machine's hostname", which is what config.example.toml
     // documents. Taking the empty string literally left the dashboard with no device name.

@@ -16,7 +16,9 @@ poll_interval = 30          # seconds between probe waves, 15-60
 # token_file = "/path/to/token"
 
 [node]
-id = "local"                # stable id; keep it if you ever add more machines
+# A first run replaces this with an id derived from the hostname, so two machines never share one.
+# Keep the value once set: the head keys its roster on it.
+id = "local"
 name = ""                   # blank = this machine's hostname
 
 [serve]
