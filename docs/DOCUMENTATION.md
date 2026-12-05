@@ -304,6 +304,10 @@ else, and returns 404 for anything else rather than 403, because a 403 confirms 
 A tail is not handed a password. Discovery finds heads on the LAN; pairing turns one into a
 relationship.
 
+A first run writes `token_file` beside the config and generates the token there, so pairing works
+without any setup step. Regenerating that file unenrols the machine: the head stores only a digest of
+the token, so a new one has to be approved again.
+
 ```
 tail:  finds a head, generates a token, asks to join
 head:  shows the request in Settings with a tick and a cross

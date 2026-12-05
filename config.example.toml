@@ -10,6 +10,11 @@
 poll_interval = 30          # seconds between probe waves, 15-60
 # db_path = "~/.local/state/observer-frog/status.db"   # default per-platform
 
+# This machine's report token, when it is a tail. A first run writes one beside this file and points
+# here, because a tail cannot join a head without it. Regenerating it unenrols the machine, so the
+# head has to approve it again.
+# token_file = "/path/to/token"
+
 [node]
 id = "local"                # stable id; keep it if you ever add more machines
 name = ""                   # blank = this machine's hostname
