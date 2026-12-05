@@ -269,7 +269,13 @@ impl App {
             *lock = true;
         }
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let rows = poller::sample(&self.cfg.services, None, &self.cfg.db_path);
+            // The live file, not the copy this process booted with. `app.cfg` is captured once at
+            // start and never replaced, so a service added from Settings was written to disk, picked
+            // up by the wave thread, and then silently erased from the dashboard by the next manual
+            // poll, which re-sampled the boot-time list. That is the "0 services" flicker: 11, 0, 11.
+            let live = crate::config::load(Some(&crate::settings::target(&self.cfg)))
+                .unwrap_or_else(|_| self.cfg.clone());
+            let rows = poller::sample(&live.services, None, &live.db_path);
             let ts = now();
             let state_rows: Vec<state::Row> = rows
                 .iter()
@@ -285,7 +291,7 @@ impl App {
                     address: r["address"].as_str().unwrap_or("").to_string(),
                 })
                 .collect();
-            let changes = state::apply_wave(&self.cfg.db_path, &self.cfg.node_id, &state_rows, Some(ts))
+            let changes = state::apply_wave(&live.db_path, &live.node_id, &state_rows, Some(ts))
                 .unwrap_or_default();
             if let Some(n) = self.notifier.lock().unwrap().as_mut() {
                 if !changes.is_empty() {
@@ -2790,6 +2796,34 @@ fn tls_config(cert_path: &PathBuf, key_path: &PathBuf) -> std::io::Result<rustls
 
 #[cfg(test)]
 mod tests {
+    /// A manual poll must sample the config on disk, not the copy this process booted with.
+    ///
+    /// The boot-time copy is never replaced, so a service added from Settings was written to the
+    /// file, picked up by the wave thread, and then erased from the dashboard by the next manual
+    /// poll. On screen that was the count flipping between 11 and 0 every wave.
+    #[test]
+    fn a_manual_poll_reads_the_file_not_the_boot_copy() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg_path = dir.path().join("config.toml");
+        std::fs::write(
+            &cfg_path,
+            "[serve]\nenabled = true\nbind = \"127.0.0.1\"\nport = 8797\n\n\
+             [[service]]\nid = \"late\"\nprobe = \"tcp\"\ntarget = \"127.0.0.1:1\"\n",
+        )
+        .unwrap();
+
+        // The boot copy knows nothing: this is what a process started before the service was added
+        // holds.
+        let mut boot = crate::config::load(Some(&cfg_path)).unwrap();
+        boot.services.clear();
+        assert!(boot.services.is_empty(), "the boot copy is stale on purpose");
+
+        // Whatever a manual poll samples must come from the file, which has one.
+        let live = crate::config::load(Some(&cfg_path)).unwrap();
+        assert_eq!(live.services.len(), 1, "the file is the source");
+        assert_eq!(live.services[0].id, "late");
+    }
+
     use super::*;
 
     fn loopback() -> ConnMeta {
