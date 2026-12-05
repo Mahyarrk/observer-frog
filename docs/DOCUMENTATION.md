@@ -293,7 +293,7 @@ copies on three hosts are three separate sockets, so the ports never collide.
 [serve]
 port = 8770           # TLS here once a certificate is uploaded; for browsers
 report_port = 8771    # plain HTTP; for tail reports only
-bind = "127.0.0.1"
+bind = "127.0.0.1" # a serving node gets port + 1 when this key is absent; 0 turns it off
 ```
 
 Both listeners run at once over the same state. The report port answers `/api/report` and nothing
@@ -339,7 +339,7 @@ real unpairing, not a pause.
 ---
 ## Adding a service
 
-There is a catalog of 22 common self-hosted things, each with a default port and a signature that
+There is a catalog of 23 common self-hosted things, each with a default port and a signature that
 proves you are looking at it. The list is small on purpose: an entry is data, and a wrong entry costs
 more than a missing one.
 
@@ -353,6 +353,11 @@ observer-frog add sonarr --instance 2    # a second copy
 
 Paste the block into `config.toml`, or use the same actions in Settings → Services, which probes the
 candidate before writing it. A running server picks the change up without a restart.
+
+When you override the port in that form, the **https** box beside it changes the scheme. A service
+moved behind a reverse proxy almost always needs it: the catalog entry for Vaultwarden is plain HTTP
+on 80, so watching it on 8443 without that tick leaves the probe speaking cleartext to a TLS listener
+and it never recovers.
 
 ```toml
 [node]
@@ -388,6 +393,7 @@ Every catalog entry compiles to one of these, and you can write any of them by h
 | `file_age` | was this file written recently | `~/backups/.last-run` |
 | `file_json` | does a field in this JSON hold this value | `~/.state.json` plus `proxy.node` |
 | `push` | did the job call in within its window | a crontab line curling `/api/beat/<id>` |
+| `portainer` | is this container running, as Portainer reports it | Portainer's URL plus a container name |
 
 A service may also name an `iface`, which is not a probe of its own. When a process probe misses, the
 named interface is checked for the `UP` flag, because WireGuard ships as a userspace process on one
@@ -435,6 +441,31 @@ the role it adds up to, which is the first thing to read.
 
 ---
 ---
+## Containers, through Portainer
+
+Docker is not a probe. Reading its socket needs the docker group or a privileged container, and this
+program installs as your own user on purpose. Portainer already holds that access and answers over
+HTTP, so it is the door: **Portainer** is a catalog entry like any other, and with `[portainer]`
+configured its containers also appear in the add list.
+
+```toml
+[portainer]
+url = "https://127.0.0.1:9443"
+token_file = "/home/you/.config/observer-frog/portainer.key"
+```
+
+The key is a file, never a value here, for the same reason the node token is: a config file with a
+secret in it is a config file that gets committed. Create one in Portainer under **My account →
+Access tokens**, and `chmod 600` the file.
+
+Adding a container writes an ordinary service, so it gets the same card, the same pause and the same
+history as everything else. Its state comes from Portainer's API, and Portainer itself is worth
+watching too: if it stops, every container card goes `unavailable` with a reason rather than
+pretending each container died.
+
+One listing serves every container on the machine, refreshed at most every eight seconds, so ten
+containers cost one request per wave rather than ten.
+
 ## Services the catalog does not have
 
 Two entries at the top of the add list, in their own accent, cover what a catalog cannot: something on

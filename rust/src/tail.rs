@@ -269,6 +269,7 @@ mod tests {
             node_id: "tail-test".into(),
             node_name: String::new(),
             serve: false,
+            portainer: None,
             bind: "127.0.0.1".into(),
             port: 8770,
             poll_interval: 30,

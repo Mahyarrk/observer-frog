@@ -655,6 +655,8 @@ pub fn add_push_service(
 }
 
 /// `My Blog!` becomes `my-blog`, for an id a human can read in the config file.
+pub fn slugify(s: &str) -> String { slug(s) }
+
 fn slug(s: &str) -> String {
     let mut out = String::new();
     let mut dash = false;

@@ -2449,6 +2449,12 @@
                   <div class="svc-picker-menu" id="svc-picker-menu" role="listbox" hidden></div>
                 </div>
                 <input type="number" id="set-catalog-port" placeholder="port" min="1" max="65535" />
+                <!-- A moved service is often a proxied one, so the port override needs a scheme.
+                     Without it the probe speaks cleartext to a TLS port and never recovers. -->
+                <label class="settings-check" title="the service answers over TLS on this port">
+                  <input type="checkbox" id="set-catalog-tls" />
+                  <span>https</span>
+                </label>
                 <button class="settings-btn" id="set-add-service" type="button">Verify and add</button>
               </div>
 
@@ -5801,6 +5807,8 @@
           try {
             const body = { catalog_id: cid };
             if (port && port.value) body.port = parseInt(port.value, 10);
+            const tlsBox = document.getElementById('set-catalog-tls');
+            if (tlsBox && tlsBox.checked) body.scheme = 'https';
             const r = await fetch('api/services/add', {
               method: 'POST', headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify(body),
@@ -5809,6 +5817,8 @@
             if (note) note.textContent = d.ok ? ('added ' + cid) : (d.error || 'add failed');
             if (d.ok) {
               if (port) port.value = '';
+              const tlsReset = document.getElementById('set-catalog-tls');
+              if (tlsReset) tlsReset.checked = false;
               // Same reason as the other add path: probe now, or the card is missing until a wave.
               await fetch(POLL_ENDPOINT, { cache: 'no-store' }).catch(() => {});
               await fetchStatus(true);

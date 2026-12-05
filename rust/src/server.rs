@@ -1717,6 +1717,32 @@ fn route(
                 .unwrap_or_else(|_| app.cfg.clone());
             let monitored: Vec<String> = cfg.services.iter().map(|s| s.id.clone()).collect();
             let cands = crate::discover::candidates(&entries, "127.0.0.1", &monitored);
+            // Containers, when this machine knows where its Portainer is. They are offered through
+            // the same list as everything else, and adding one writes an ordinary service whose
+            // probe asks Portainer for that container's state.
+            let mut containers: Vec<Value> = Vec::new();
+            if let Some(pa) = cfg.portainer.as_ref() {
+                if let Some(tf) = pa.token_file.as_ref() {
+                    if let Ok(token) = crate::portainer::read_token(tf) {
+                        if let Ok(list) = crate::portainer::containers(&pa.url, &token) {
+                            for c in list {
+                                let id = format!("portainer:{}", c.name);
+                                if monitored.iter().any(|m| m == &id) {
+                                    continue;
+                                }
+                                containers.push(json!({
+                                    "id": id,
+                                    "name": c.name,
+                                    "group": "Containers",
+                                    "probe": "portainer",
+                                    "default_port": 0,
+                                    "detail": format!("{} — {}", c.image, c.state),
+                                }));
+                            }
+                        }
+                    }
+                }
+            }
             let bucket = |kind: &str| -> Vec<Value> {
                 cands
                     .iter()
@@ -1730,7 +1756,10 @@ fn route(
             };
             (200, json_ct, json_bytes(&json!({
                 "ok": true,
-                "available": bucket(crate::discover::CAND_AVAILABLE),
+                "available": bucket(crate::discover::CAND_AVAILABLE)
+                    .into_iter()
+                    .chain(containers)
+                    .collect::<Vec<Value>>(),
                 // Deliberately not reported: "not running" was every catalog entry that is not
                 // live, which reads as a list of what you have installed and is wrong — it is the
                 // catalog, not this machine. Only what answered is offered.
@@ -1782,6 +1811,27 @@ fn route(
                 let cid = body.get("catalog_id").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
                 let port = body.get("port").and_then(|v| v.as_u64()).map(|p| p as u16);
                 let instance = body.get("instance").and_then(|v| v.as_str()).unwrap_or("");
+                // A container offered by discovery. Written as an ordinary service so it behaves
+                // like every other one: same card, same pause, same history.
+                if let Some(container) = cid.strip_prefix("portainer:") {
+                    match app.cfg.portainer.as_ref().and_then(|p| p.token_file.clone()) {
+                        None => Err("a Portainer container needs [portainer] url and token_file in the config".to_string()),
+                        Some(tf) => {
+                            let pa = app.cfg.portainer.as_ref().expect("checked above");
+                            let svc = crate::config::Service {
+                                id: format!("portainer-{}", crate::settings::slugify(container)),
+                                probe: "portainer".into(),
+                                target: format!("{}|{}", pa.url, container),
+                                name: container.to_string(),
+                                group: "Containers".into(),
+                                field: tf.display().to_string(),
+                                ..Default::default()
+                            };
+                            let block = crate::catalog::to_toml(&svc);
+                            crate::settings::add_service(&path, &block, &svc.id)
+                        }
+                    }
+                } else {
                 match crate::catalog::load(None) {
                     Err(e) => Err(format!("cannot load the catalog: {e}")),
                     Ok(entries) => match crate::catalog::by_id(&entries, &cid) {
@@ -1789,6 +1839,21 @@ fn route(
                         Some(entry) => match crate::catalog::instantiate(entry, "127.0.0.1", port, instance) {
                             Err(e) => Err(e.to_string()),
                             Ok(mut svc) => {
+                                // A port override usually means the service moved, and sometimes that
+                                // it moved behind TLS. Vaultwarden is the case that produced this: the
+                                // catalog entry is plain HTTP on 80, so overriding the port to 8443
+                                // left the probe speaking cleartext to a TLS listener and reporting
+                                // "Header field didn't end with \n" forever.
+                                if let Some(sc) = body.get("scheme").and_then(|v| v.as_str()) {
+                                    let sc = sc.trim().to_ascii_lowercase();
+                                    if (sc == "https" || sc == "http")
+                                        && svc.probe == "http"
+                                        && svc.target.contains("://")
+                                    {
+                                        let rest = svc.target.splitn(2, "://").nth(1).unwrap_or("").to_string();
+                                        svc.target = format!("{sc}://{rest}");
+                                    }
+                                }
                                 // A second copy of the same service is legitimate as long as it is on
                                 // a different port. Only a repeat on the very same port is the
                                 // mistake, so compare ports and suffix the id when they differ —
@@ -1836,6 +1901,7 @@ fn route(
                             }
                         },
                     },
+                }
                 }
             };
             match result {
