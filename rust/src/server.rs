@@ -1281,19 +1281,17 @@ fn route(
                 // Not the password itself: just whether this machine still has the default, so the
                 // login screen can mention it once and stop.
                 "first_run": must_change,
+                // Whether a certificate is loaded, so a page served over plain HTTP can warn that
+                // it is on the backup route. No secret: it is obvious from any successful TLS
+                // handshake.
+                "tls_cert": app.cfg.tls_cert.is_some(),
             })), true)
         }
         ("POST", p) if p == "/api/auth/login" || p == "/status/api/auth/login" => {
-            // A certificate makes this port answer https as well, and a password typed into the
-            // plain leg would cross the LAN readable. The plain leg stays for diagnostics and for
-            // recovering from a bad certificate; it does not take secrets.
-            if app.tls_enabled.load(std::sync::atomic::Ordering::Relaxed) && !conn.secure {
-                return (403, json_ct, json_bytes(&json!({
-                    "ok": false,
-                    "error": "this machine serves https; sign in over https://",
-                    "needs_https": true,
-                })), false);
-            }
+            // Plain HTTP is the backup route on a machine that also speaks TLS. It exists precisely
+            // for the day the certificate is wrong, expired, or not trusted by the device in front
+            // of you, so it cannot be the leg that refuses the password. The page carries the
+            // warning instead; the operator decides.
             if req.body.len() > MAX_BODY {
                 return (413, json_ct, json_bytes(&json!({"ok": false, "error": "body too large"})), false);
             }
