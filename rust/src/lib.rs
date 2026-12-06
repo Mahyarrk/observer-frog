@@ -1,11 +1,13 @@
 //! Library root: every module is reachable for tests and for the binary.
 
+pub mod alerts;
 pub mod auth;
 pub mod backup;
 pub mod catalog;
 pub mod config;
 pub mod db;
 pub mod discover;
+pub mod doctor;
 pub mod ingest;
 pub mod install;
 pub mod lan;

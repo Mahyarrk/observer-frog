@@ -14,6 +14,7 @@
 //! tightening, and a JWT is minted per send anyway, so a long window buys nothing.
 
 use p256::ecdsa::{signature::Signer, Signature, SigningKey};
+use p256::elliptic_curve::sec1::ToSec1Point;
 
 /// How long a minted JWT is valid for. See the note above on why this is 12 and not 24.
 pub const JWT_LIFETIME_S: u64 = 12 * 60 * 60;
@@ -52,13 +53,12 @@ impl KeyPair {
     }
 
     fn from_secret(key: &p256::SecretKey) -> Result<Self, String> {
-        use p256::elliptic_curve::sec1::ToEncodedPoint;
-        let public = key.public_key().to_encoded_point(false);
+        let public = key.public_key().to_uncompressed_point();
         let mut private = [0u8; 32];
         private.copy_from_slice(&key.to_bytes());
         Ok(Self {
             private,
-            public_raw: public.as_bytes().to_vec(),
+            public_raw: public.as_slice().to_vec(),
         })
     }
 

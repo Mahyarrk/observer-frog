@@ -660,7 +660,10 @@ pub fn run(service: &crate::config::Service) -> Triple {
     let out = match service.probe.as_str() {
         "http" => probe_http(&service.target, &service.expect_status, &service.contains, service.timeout),
         "tcp" => probe_tcp(&service.target, service.timeout),
-        "iface" => probe_iface(&service.target),
+        // There is no `iface` arm, and there cannot be: `PROBES` does not list one, so config
+        // validation rejects the value before a service can exist. The behaviour lives on as the
+        // optional `iface` field of a process probe below, which is the only shape that was ever
+        // reachable.
         "process" => {
             // A process probe that also names an interface is satisfied by either: the software
             // ships both ways, and which one is running depends on the platform.

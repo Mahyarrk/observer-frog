@@ -121,6 +121,14 @@ pub struct Service {
     /// `wireguard-go utun`. Neither signal alone can see both, so a service may name either and up
     /// means "one of them answered".
     pub iface: String,
+    /// How often this one service is checked, in seconds. `0` means "every wave", which is the
+    /// behaviour every existing config has and therefore the default.
+    ///
+    /// A cheap HTTP check is fine every 30 s; a `file_age` probe watching a nightly job is not, and
+    /// running it every wave only to say "still 20 hours old" costs a wakeup and a row for nothing.
+    /// A service that is not due keeps its last recorded state rather than being reported as down,
+    /// because "we did not look" is not a failure.
+    pub every_s: u64,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -446,6 +454,21 @@ pub struct Config {
     /// Portainer, when this machine runs one. Container states come from its API rather than from a
     /// socket, so nothing here needs the docker group or a privileged read.
     pub portainer: Option<Portainer>,
+    /// Page when this machine's disk passes a threshold.
+    ///
+    /// `None` is the default and means no alert, which is what every existing config gets: a
+    /// monitoring tool that starts paging about something the operator never asked it to watch is
+    /// worse than one that says nothing. Two numbers, not one, because a single threshold flaps at
+    /// the boundary and turns one full disk into a stream of messages.
+    pub disk_alert_pct: Option<u8>,
+    /// Below this, the alert is considered over. Defaults to `disk_alert_pct - 5` when unset, and is
+    /// clamped so it can never sit above the threshold it is supposed to clear.
+    pub disk_clear_pct: Option<u8>,
+    /// Page when a service's certificate is `21` days from expiry, then again at `7`.
+    ///
+    /// Off by default. The card already turns amber at three weeks; this is the part that reaches a
+    /// phone, and an operator who wants that says so.
+    pub cert_alert: bool,
     pub services: Vec<Service>,
     pub sinks: Vec<Sink>,
 }
@@ -647,6 +670,11 @@ fn as_service(raw: &toml::Table, where_: &str) -> Result<Service, ConfigError> {
             if explicit.is_empty() { derived_port } else { explicit }
         },
         iface: str_of(raw.get("iface")),
+        every_s: raw
+            .get("every_s")
+            .and_then(|v| v.as_integer())
+            .filter(|n| *n >= 0)
+            .unwrap_or(0) as u64,
     })
 }
 
@@ -941,6 +969,20 @@ pub fn load(path: Option<&Path>) -> Result<Config, ConfigError> {
         report_port,
         report_to,
         portainer,
+        // Read as written; absent means off. The clear mark defaults to five points below the
+        // threshold, which is wide enough to stop a disk hovering at the line from flapping, and is
+        // clamped so a clear mark can never sit above the mark that raises the alarm.
+        disk_alert_pct: raw
+            .get("disk_alert_pct")
+            .and_then(|v| v.as_integer())
+            .filter(|n| (1..=100).contains(n))
+            .map(|n| n as u8),
+        disk_clear_pct: raw
+            .get("disk_clear_pct")
+            .and_then(|v| v.as_integer())
+            .filter(|n| (0..=100).contains(n))
+            .map(|n| n as u8),
+        cert_alert: raw.get("cert_alert").and_then(|v| v.as_bool()).unwrap_or(false),
         head_name: {
             let n = str_of(raw.get("head_name")).trim().to_string();
             (!n.is_empty()).then_some(n)

@@ -189,7 +189,14 @@ pub fn run(cfg: Config, config_path: Option<PathBuf>, tls: Option<(PathBuf, Path
                 let interval = cfg_now.poll_interval.max(1);
                 let started = Instant::now();
 
-                let rows = poller::sample(&cfg_now.services, None, &cfg_now.db_path);
+                // `sample_for`, not `sample`: a per-service interval needs to know which node's
+                // history to ask, and the boot-time copy is not it.
+                let rows = poller::sample_for(
+                    &cfg_now.services,
+                    None,
+                    &cfg_now.db_path,
+                    &cfg_now.node_id,
+                );
                 let ts = crate::db::now();
                 let state_rows: Vec<state::Row> = rows
                     .iter()
@@ -237,6 +244,25 @@ pub fn run(cfg: Config, config_path: Option<PathBuf>, tls: Option<(PathBuf, Path
                             let live: Vec<String> =
                                 cfg_now.services.iter().map(|s| s.id.clone()).collect();
                             n.due_repeats(RE_ALERT_AFTER_S, &live, &cfg_now.node_id);
+
+                            // Disk and certificate alerts, on the same wave and through the same
+                            // pause filter. Both are off unless configured, which is why this costs
+                            // nothing on an install that never asked for them.
+                            let disk_pct = crate::metrics::disk()
+                                .get("disk_pct")
+                                .and_then(|v| v.as_f64());
+                            // A certificate's distance is cached by the probe that read it, so this
+                            // is a table lookup rather than a second handshake.
+                            let certs: Vec<(String, String, i64)> = cfg_now
+                                .services
+                                .iter()
+                                .filter_map(|s| {
+                                    crate::db::cert_days(&cfg_now.db_path, &s.id, 24 * 60 * 60)
+                                        .map(|d| (s.id.clone(), s.name.clone(), d))
+                                })
+                                .collect();
+                            let label = crate::notify::local_node_name();
+                            n.host_alerts(&cfg_now, &label, disk_pct, &certs);
                             n.flush(None);
                         }
                         // One binary, both roles: this same wave is what gets reported. A separate

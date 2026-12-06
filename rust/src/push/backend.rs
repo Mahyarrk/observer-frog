@@ -13,7 +13,7 @@
 
 use ece::crypto::{Cryptographer, EcKeyComponents, LocalKeyPair, RemotePublicKey};
 use ece::Error;
-use p256::elliptic_curve::sec1::ToEncodedPoint;
+use p256::elliptic_curve::sec1::ToSec1Point;
 
 pub struct P256Backend;
 
@@ -22,7 +22,7 @@ struct Remote(p256::PublicKey);
 
 impl LocalKeyPair for Local {
     fn pub_as_raw(&self) -> ece::Result<Vec<u8>> {
-        Ok(self.0.public_key().to_encoded_point(false).as_bytes().to_vec())
+        Ok(self.0.public_key().to_uncompressed_point().as_slice().to_vec())
     }
 
     fn raw_components(&self) -> ece::Result<EcKeyComponents> {
@@ -36,7 +36,7 @@ impl LocalKeyPair for Local {
 
 impl RemotePublicKey for Remote {
     fn as_raw(&self) -> ece::Result<Vec<u8>> {
-        Ok(self.0.to_encoded_point(false).as_bytes().to_vec())
+        Ok(self.0.to_uncompressed_point().as_slice().to_vec())
     }
 
     fn as_any(&self) -> &dyn std::any::Any {

@@ -126,6 +126,8 @@ fn run(args: &[String]) -> i32 {
     };
 
     match cmd.as_deref() {
+        Some("verify") => cmd_verify(args),
+        Some("doctor") => cmd_doctor(&cfg),
         Some("config") => cmd_config(&cfg),
         Some("catalog") => cmd_catalog(&entries, args.get(positional_after(args, "catalog")).map(|s| s.as_str())),
         Some("discover") => cmd_discover(&entries),
@@ -277,6 +279,53 @@ serve options:
   --tls-key FILE    PEM private key; requires --tls-cert
   -v, --verbose     debug logging"
     );
+}
+
+/// `verify <archive>`: say whether this binary could restore a backup, without restoring it.
+fn cmd_verify(args: &[String]) -> i32 {
+    let idx = positional_after(args, "verify");
+    let Some(path) = args.get(idx) else {
+        eprintln!("usage: observer-frog verify <backup.tar>");
+        return 2;
+    };
+    let bytes = match std::fs::read(path) {
+        Ok(b) => b,
+        Err(e) => {
+            eprintln!("cannot read {path}: {e}");
+            return 2;
+        }
+    };
+    match observer_frog::backup::verify(&bytes) {
+        Ok(lines) => {
+            for l in lines {
+                println!("{l}");
+            }
+            0
+        }
+        Err(why) => {
+            println!("NOT RESTORABLE  {why}");
+            1
+        }
+    }
+}
+
+/// `doctor`: report what is wrong, change nothing, exit non-zero if anything is.
+fn cmd_doctor(cfg: &config::Config) -> i32 {
+    let findings = observer_frog::doctor::run(cfg);
+    let mut bad = 0;
+    for f in &findings {
+        println!("{:<9} {:<16} {}", if f.ok { "ok" } else { "FAULT" }, f.name, f.detail);
+        if !f.ok {
+            bad += 1;
+        }
+    }
+    if bad == 0 {
+        println!("\n{} checks, no faults.", findings.len());
+        0
+    } else {
+        println!("\n{} of {} checks found something to fix.", bad, findings.len());
+        1
+    }
 }
 
 fn cmd_status(cfg: &config::Config) -> i32 {

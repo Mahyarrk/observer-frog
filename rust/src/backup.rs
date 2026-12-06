@@ -176,6 +176,73 @@ pub fn parse(archive: &[u8]) -> Result<Vec<Entry>, String> {
     Ok(out)
 }
 
+/// What an archive contains, and whether this binary could restore it — without importing anything.
+///
+/// `restore` is already fail-closed, but nothing told an operator that a backup was restorable until
+/// the day they needed it, which is the worst possible day to find out. This opens the archive the
+/// same way and stops before the first write.
+///
+/// The lines returned are what a person reads: member count, schema version against this binary's,
+/// row counts for the tables that carry history, and whether the key files a restore would need are
+/// actually inside.
+pub fn verify(archive: &[u8]) -> Result<Vec<String>, String> {
+    let entries = parse(archive)?;
+    let mut out = vec![format!("members      {}", entries.len())];
+
+    let db = entries
+        .iter()
+        .find(|e| e.name == "status.db")
+        .ok_or("no status.db in the archive: this is not a restorable backup")?;
+
+    // The same proof `restore` makes, in a scratch file that is removed either way.
+    let probe = std::env::temp_dir().join(format!(".of-verify-{}.db", crate::db::now()));
+    std::fs::write(&probe, &db.data).map_err(|e| e.to_string())?;
+    let version = crate::db::version_of(&probe);
+    // Row counts before deleting, so one failure does not leave the temp file behind.
+    let counts = counts_of(&probe);
+    let _ = std::fs::remove_file(&probe);
+    let version = version?;
+
+    if version > crate::db::SCHEMA_VERSION {
+        return Err(format!(
+            "the archive is schema v{version}; this binary understands up to v{} — it would refuse this file",
+            crate::db::SCHEMA_VERSION
+        ));
+    }
+    out.push(format!("schema       v{version} (this binary reads up to v{})", crate::db::SCHEMA_VERSION));
+
+    for (table, n) in counts {
+        out.push(format!("{table:<12} {n} row(s)"));
+    }
+
+    let names: Vec<&str> = entries.iter().map(|e| e.name.as_str()).collect();
+    for want in ["status.db"] {
+        if !names.contains(&want) {
+            return Err(format!("missing {want}"));
+        }
+    }
+    let extras: Vec<&str> = names.iter().filter(|n| **n != "status.db").copied().collect();
+    out.push(format!("also         {}", if extras.is_empty() { "nothing else".into() } else { extras.join(", ") }));
+
+    // The only line that matters at the end.
+    out.push("verdict      restorable by this binary".into());
+    Ok(out)
+}
+
+/// Row counts for the tables a restore is judged by, or an empty list if the file will not open.
+fn counts_of(db: &Path) -> Vec<(&'static str, i64)> {
+    let mut out = Vec::new();
+    let Ok(conn) = crate::db::connect(db) else { return out };
+    // The tables that carry what an operator would actually miss: current states, the history the
+    // chart draws, incidents, and the settings that hold pauses and display names.
+    for table in ["service_state", "hourly_rollup", "incidents", "nodes", "settings"] {
+        if let Ok(n) = conn.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get::<_, i64>(0)) {
+            out.push((table, n));
+        }
+    }
+    out
+}
+
 /// Restore a parsed archive into `dir`.
 ///
 /// Fails closed, in this order:

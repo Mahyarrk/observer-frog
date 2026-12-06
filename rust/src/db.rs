@@ -824,6 +824,101 @@ pub fn clear_last_alerted(db_path: &Path, node_id: &str, service_id: &str) {
     }
 }
 
+#[cfg(test)]
+mod due_tests {
+    use super::is_due;
+
+    #[test]
+    fn no_interval_is_always_due_so_every_old_config_behaves_the_same() {
+        assert!(is_due(0, Some(1), 1_000), "an unset interval must never delay a check");
+    }
+
+    #[test]
+    fn a_service_never_probed_is_due_at_once() {
+        assert!(is_due(600, None, 1_000), "the first look must not wait out a window");
+    }
+
+    #[test]
+    fn inside_the_window_it_is_not_due_and_outside_it_is() {
+        let last = 1_000;
+        assert!(!is_due(600, Some(last), 1_100), "100s after a 600s window");
+        assert!(!is_due(600, Some(last), 1_599), "one second early");
+        assert!(is_due(600, Some(last), 1_600), "exactly due");
+        assert!(is_due(600, Some(last), 9_999), "long overdue");
+    }
+}
+
+/// When this service was last actually probed, by the node that owns it.
+///
+/// `service_checks` already records every check, so a per-service interval needs no new column. The
+/// `observed_at` fallback covers a row written by a tail whose clock is the one that matters.
+pub fn last_check_ts(db_path: &Path, node_id: &str, service_id: &str) -> Option<i64> {
+    let conn = connect(db_path).ok()?;
+    conn.query_row(
+        "SELECT MAX(timestamp) FROM service_checks WHERE node_id = ?1 AND service_id = ?2",
+        (node_id, service_id),
+        |r| r.get::<_, Option<i64>>(0),
+    )
+    .ok()
+    .flatten()
+}
+
+/// The last state recorded for a service, so a service that is not due can be shown as it was
+/// instead of being invented.
+pub fn last_state(db_path: &Path, node_id: &str, service_id: &str) -> Option<(String, String)> {
+    let conn = connect(db_path).ok()?;
+    conn.query_row(
+        "SELECT state, last_detail FROM service_state WHERE node_id = ?1 AND service_id = ?2",
+        (node_id, service_id),
+        |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+    )
+    .ok()
+}
+
+/// Whether a service with `every_s` should be probed at `now`, given when it was last probed.
+///
+/// A service with no interval is always due, which keeps every existing config behaving exactly as it
+/// did. A service never probed before is due immediately: the first look must not wait out a window.
+pub fn is_due(every_s: u64, last: Option<i64>, now: i64) -> bool {
+    if every_s == 0 {
+        return true;
+    }
+    match last {
+        None => true,
+        Some(t) => now - t >= every_s as i64,
+    }
+}
+
+/// Where a threshold alert has got to, so it fires once per crossing rather than every wave.
+///
+/// `stage` is the severity the operator has already been told about, and the value is when. A wave
+/// that finds disk at 94% after a message about 94% says nothing; one that finds 98% after a message
+/// about 94% says so once. Recovery deletes the row, which is what makes the next crossing alert
+/// immediately instead of waiting out a window.
+pub fn threshold_stage(db_path: &Path, key: &str) -> Option<i64> {
+    let conn = connect(db_path).ok()?;
+    let v: String = conn
+        .query_row("SELECT value FROM settings WHERE key = ?1", (key,), |r| r.get(0))
+        .ok()?;
+    v.parse::<i64>().ok()
+}
+
+pub fn set_threshold_stage(db_path: &Path, key: &str, stage: i64) {
+    if let Ok(conn) = connect(db_path) {
+        let _ = conn.execute(
+            "INSERT INTO settings (key, value) VALUES (?1, ?2) \
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            (key, stage.to_string()),
+        );
+    }
+}
+
+pub fn clear_threshold_stage(db_path: &Path, key: &str) {
+    if let Ok(conn) = connect(db_path) {
+        let _ = conn.execute("DELETE FROM settings WHERE key = ?1", (key,));
+    }
+}
+
 /// Pause a service or a whole machine until an absolute moment.
 ///
 /// Stored as an absolute epoch, never a countdown. A countdown restarts on every reboot, and a pause

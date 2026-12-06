@@ -53,10 +53,22 @@ report_port = 8771
 # id = "syncthing"
 # name = "Syncthing"
 # group = "Sync"
-# probe = "http"              # http | tcp | process | file_age | file_json
+# probe = "http"              # http | tcp | process | file_age | file_json | push | portainer
 # target = "http://127.0.0.1:8384/rest/noauth/health"
 # ports = "8384"
 # contains = "OK"             # the signature: proves it is Syncthing, not just something on 8384
+# every_s = 300               # check this one every 5 minutes; 0 (the default) means every wave.
+#                             # A service that is not due keeps its last state rather than reading
+#                             # "down": not looked at is not the same as not working.
+
+# ---------------------------------------------------------------- host alerts
+# Both are off unless set here. A monitoring tool that starts paging about something you never asked
+# it to watch is worse than one that says nothing.
+#
+# disk_alert_pct = 90         # page when this machine's disk passes 90%
+# disk_clear_pct = 85         # ...and consider it over below 85%. Defaults to five points lower.
+#                             # The gap is what stops a disk sitting at the line from flapping.
+# cert_alert = false          # page at 21 days before a certificate expires, then again at 7
 
 # ---------------------------------------------------------------- notifications
 # Tokens come from the environment, never from this file. Every sink listed receives the same

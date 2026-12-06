@@ -79,7 +79,7 @@ fn describe(e: &Error) -> String {
 mod tests {
     use super::*;
     use base64::Engine;
-    use p256::elliptic_curve::sec1::ToEncodedPoint;
+    use p256::elliptic_curve::sec1::ToSec1Point;
 
     fn b64(bytes: &[u8]) -> String {
         base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes)
@@ -87,14 +87,18 @@ mod tests {
 
     /// A subscription with a real keypair, so decryption can prove the payload.
     fn subscription() -> (Subscription, p256::SecretKey, [u8; 16]) {
-        use p256::elliptic_curve::rand_core::OsRng;
-        let secret = p256::SecretKey::random(&mut OsRng);
-        let public = secret.public_key().to_encoded_point(false);
+        // `rand_core` 0.10 dropped `OsRng`, and p256 0.14 no longer takes an RNG. This program
+        // already links `getrandom` for its own key material, so a test key comes from the same
+        // place rather than pulling a `rand` dependency in for one line.
+        let mut scalar = [0u8; 32];
+        getrandom::getrandom(&mut scalar).expect("entropy");
+        let secret = p256::SecretKey::from_slice(&scalar).expect("a valid scalar");
+        let public = secret.public_key().to_uncompressed_point();
         let auth = [0x42u8; 16];
         (
             Subscription {
                 endpoint: "https://push.example.test/abc".into(),
-                p256dh: b64(public.as_bytes()),
+                p256dh: b64(public.as_slice()),
                 auth: b64(&auth),
             },
             secret,
@@ -113,10 +117,10 @@ mod tests {
         let ct = encrypt(&sub, plaintext).expect("encrypt");
         assert!(ct.len() > plaintext.len(), "the record must carry a header and a tag");
 
-        let public = secret.public_key().to_encoded_point(false);
+        let public = secret.public_key().to_uncompressed_point();
         let components = ece::crypto::EcKeyComponents::new(
             secret.to_bytes().to_vec(),
-            public.as_bytes().to_vec(),
+            public.as_slice().to_vec(),
         );
         let back = ece::decrypt(&components, &auth, &ct).expect("decrypt");
         assert_eq!(back, plaintext, "the device must read exactly what was sent");
