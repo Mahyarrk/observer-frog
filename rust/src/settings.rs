@@ -73,6 +73,31 @@ fn set_in_section(text: &str, section: &str, key: &str, value: &str) -> (String,
 }
 
 /// Set a top-level key (not inside any table).
+/// Drop a top-level key entirely, so "unset" round-trips as absent rather than as a wrong value.
+fn remove_key(text: &str, key: &str) -> String {
+    let mut out: Vec<&str> = Vec::new();
+    for line in text.lines() {
+        let t = line.trim_start();
+        // Only before the first table, which is where top-level keys live.
+        if t.starts_with('[') && out.iter().any(|l| l.trim_start().starts_with('[')) {
+            out.push(line);
+            continue;
+        }
+        let is_key = t.split('=').next().map(str::trim) == Some(key) && t.contains('=');
+        // A key inside a table belongs to that table and is not ours to touch.
+        let in_table = out.iter().any(|l| l.trim_start().starts_with('['));
+        if is_key && !in_table {
+            continue;
+        }
+        out.push(line);
+    }
+    let mut s = out.join("\n");
+    if text.ends_with('\n') {
+        s.push('\n');
+    }
+    s
+}
+
 fn set_top_level(text: &str, key: &str, value: &str) -> String {
     let mut out: Vec<String> = Vec::new();
     let mut replaced = false;
@@ -495,6 +520,32 @@ pub fn apply(path: &Path, changes: &serde_json::Value) -> Result<Vec<String>, St
             note(&mut changed, "report_to");
         }
     }
+    // Host alerts. A number removes nothing an operator wrote; an empty string or null clears the
+    // key, which is how someone turns disk alerting back off from the UI.
+    for key in ["disk_alert_pct", "disk_clear_pct"] {
+        if let Some(v) = changes.get(key) {
+            let before = text.clone();
+            match v.as_u64() {
+                Some(n) if (1..=100).contains(&n) => {
+                    text = set_top_level(&text, key, &n.to_string());
+                }
+                _ => {
+                    text = remove_key(&text, key);
+                }
+            }
+            if text != before {
+                note(&mut changed, key);
+            }
+        }
+    }
+    if let Some(v) = changes.get("cert_alert").and_then(|x| x.as_bool()) {
+        let before = text.clone();
+        text = set_top_level(&text, "cert_alert", if v { "true" } else { "false" });
+        if text != before {
+            note(&mut changed, "cert_alert");
+        }
+    }
+
     if let Some(v) = changes.get("poll_interval").and_then(|x| x.as_u64()) {
         // Refused here too, so a bad value cannot enter the file from the GUI even if the interface
         // stops checking. The sentence is the same one the loader uses.
