@@ -89,8 +89,14 @@ pub fn unit_state() -> Option<String> {
             .args(["--user", "is-active", "observer-frog.service"])
             .output()
             .ok()?;
+        // `systemctl is-active` says `active` for a healthy unit, not `running` — the macOS branch
+        // uses `running`, so accepting only that word reported a fault on every working Linux box.
         let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
-        return Some(if s.is_empty() { "unknown".into() } else { s });
+        return Some(match s.as_str() {
+            "" => "unknown".to_string(),
+            "active" => "running".to_string(),
+            other => other.to_string(),
+        });
     }
     #[cfg(windows)]
     {
