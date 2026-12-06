@@ -1,6 +1,6 @@
 [package]
 name = "observer-frog"
-version = "0.8.2"
+version = "0.8.3"
 edition = "2021"
 description = "Status dashboard for the machines you own"
 license = "MIT"
@@ -9,7 +9,7 @@ license = "MIT"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 toml = "0.8"
-rusqlite = { version = "0.32", features = ["bundled"] }
+rusqlite = { version = "0.43", features = ["bundled"] }
 ureq = { version = "2", features = ["tls"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 rustls-pki-types = "1"
@@ -26,7 +26,7 @@ sha2 = "0.10"
 ece = { version = "2.4", default-features = false }
 # 0.13, not 0.14: 0.14 moved the sec1 traits out and does not compile against `ece`'s
 # `elliptic-curve` 0.13, which would also put two curve generations in the tree.
-p256 = { version = "0.13", features = ["ecdsa", "ecdh"] }
+p256 = { version = "0.14", features = ["ecdsa", "ecdh"] }
 aes-gcm = "0.10"
 hkdf = "0.12"
 getrandom = "0.2"

@@ -1194,12 +1194,48 @@ Shipped so far:
 | 0.7.8 | A fixed 7-day chart with grey for missing hours; silence alerts name the device and time |
 | 0.8.0 | Windows: logon task, firewall rule on every profile, per-platform catalog, indefinite pause, GUI installer |
 | 0.8.1 | A machine pause silences its own services; alert stamps are per machine; TLS upload is staged, not half-applied |
-| 0.8.2 | No window at logon: the task starts through a hidden launcher |
+| 0.8.2 | No window at logon: the task starts through a hidden launcher; a machine pause covers its own services; TLS upload is staged |
+| 0.8.3 | Every machine has its own node id and report token; plain HTTP keeps answering when a certificate is loaded; a head gets a report port by default; a port override can pick TLS; a manual refresh reads the file rather than the boot copy; a config write that does not move its mtime still reloads; two dependency advisories closed |
 
-**0.8.2 is the current release.** 275 tests, one source tree, three platforms, three published binaries.
-It adds Windows: a logon task, a per-platform catalog, an indefinite pause and a GUI installer. The
-plan that produced it is below, under [The 0.8.0 plan](#the-080-plan-kept-for-the-reasoning), kept
-because the reasoning matters more than the changelog line.
+**0.8.3 is the current release.** 281 tests, one source tree, three platforms, three published binaries.
+
+Two dependency advisories were closed here and the details are worth keeping: `libsqlite3-sys` through
+`rusqlite` (CVE-2026-119375) and `crypto-bigint` through `p256` (RUSTSEC-2026-0387, timing
+variability). The second is the code that encrypts web-push payloads, so the upgrade was proved by the
+RFC 8291 known-answer test rather than by a green build. `p256` 0.14 renamed the SEC1 trait and dropped
+its random generator; the migration is recorded in the push module's comments.
+
+What 0.8.3 is really about is the tag catching up to the code. Between 0.8.2 and this release fourteen
+commits shipped without a version, which meant two different binaries both answered `--version` with
+`0.8.2`. A version number that names two builds is not a version number.
+
+### What 0.8.4 and 0.8.5 added
+
+**0.8.4 — the two things that could hurt silently.** Both were already measured and neither could
+reach a phone: the disk percentage has been on every card since 0.7, and a certificate has turned its
+card amber at three weeks since 0.7.5.
+
+- `disk_alert_pct` with `disk_clear_pct` for hysteresis. **Off by default.** One mark alone flaps: a
+  disk hovering at 90% would alternate between two messages forever, so the clear mark defaults to
+  five points below the alert and is clamped so it can never sit above it.
+- `cert_alert`, which speaks at **21 days and then at 7**, per service, reusing the daily cached read
+  the probe already makes. Two messages, not a daily reminder, and only when a certificate gets
+  *worse* than the last thing said about it — a renewal is silent.
+- Both go through the same pause filter as an outage. That filter compared node ids against service
+  tags once and silenced nothing, so a test asserts a machine pause holds these back too.
+
+**0.8.5 — diagnosable by someone who is not the author.**
+
+- `observer-frog doctor` — eight read-only checks. The one it exists for is which *process* holds the
+  dashboard port: a stale binary serving an old build answers every request identically to a correct
+  one, and that question cost hours here. It also names a head with no report port, which is the fault
+  that once made every head invisible to discovery.
+- `observer-frog verify <backup.tar>` — opens an archive, compares its schema against this binary,
+  prints row counts for the tables that carry history, and stops before writing anything. Exit 0
+  restorable, 1 refused with a reason, 2 unreadable.
+- `every_s` per service. A `file_age` probe watching a nightly job does not need to run every 30
+  seconds to report the same age. A service that is not due keeps its last recorded state: not looked
+  at is not the same as down.
 
 ### Deliberately not doing
 

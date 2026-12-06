@@ -63,6 +63,53 @@ pub struct Plan {
 /// The one service label for this node, whatever its role.
 pub const LABEL: &str = "dev.observerfrog";
 
+/// What the installed unit is doing, or `None` when it cannot be read.
+///
+/// Deliberately coarse: `running`, or the platform's own word for why not. A doctor that tried to
+/// interpret every systemd state would be wrong about some of them; naming the state and letting the
+/// operator read it is more useful than a summary that quietly misclassifies.
+pub fn unit_state() -> Option<String> {
+    #[cfg(target_os = "macos")]
+    {
+        let uid = unsafe { libc::getuid() };
+        let out = std::process::Command::new("launchctl")
+            .args(["print", &format!("gui/{uid}/{LABEL}")])
+            .output()
+            .ok()?;
+        if !out.status.success() {
+            return Some("not loaded".to_string());
+        }
+        let text = String::from_utf8_lossy(&out.stdout);
+        let state = if text.contains("state = running") { "running" } else { "loaded but not running" };
+        return Some(state.to_string());
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let out = std::process::Command::new("systemctl")
+            .args(["--user", "is-active", "observer-frog.service"])
+            .output()
+            .ok()?;
+        let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        return Some(if s.is_empty() { "unknown".into() } else { s });
+    }
+    #[cfg(windows)]
+    {
+        let out = std::process::Command::new("schtasks")
+            .args(["/Query", "/TN", "observer-frog", "/FO", "LIST"])
+            .output()
+            .ok()?;
+        if !out.status.success() {
+            return Some("task missing".to_string());
+        }
+        let text = String::from_utf8_lossy(&out.stdout);
+        // `Running` here means the task is registered; the process may still have exited.
+        let running = text.contains("Running") || text.contains("Ready");
+        return Some(if running { "running".into() } else { "not running".into() });
+    }
+    #[allow(unreachable_code)]
+    None
+}
+
 pub fn role_of(cfg: &config::Config) -> String {
     if cfg.serve {
         "head".to_string()
@@ -1011,6 +1058,9 @@ mod tests {
             node_id: "t".into(),
             node_name: String::new(),
             portainer: None,
+            disk_alert_pct: None,
+            disk_clear_pct: None,
+            cert_alert: false,
             serve,
             bind: "127.0.0.1".into(),
             port: 8770,

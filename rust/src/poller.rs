@@ -197,6 +197,17 @@ pub fn sample(
     snapshot: Option<&Snapshot>,
     db_path: &std::path::Path,
 ) -> Vec<serde_json::Value> {
+    sample_for(services, snapshot, db_path, "")
+}
+
+/// As `sample`, but knowing which node the rows belong to, so a per-service interval can ask when
+/// this node last probed that service.
+pub fn sample_for(
+    services: &[Service],
+    snapshot: Option<&Snapshot>,
+    db_path: &std::path::Path,
+    local_node: &str,
+) -> Vec<serde_json::Value> {
     let t0 = Instant::now();
     let owned;
     let snap = match snapshot {
@@ -228,6 +239,23 @@ pub fn sample(
                         break;
                     }
                     let svc = &services[i];
+                    // A per-service interval: not due means "keep what was last seen", not "down".
+                    // Reported as its previous state so the card and the history stay honest, and the
+                    // check is skipped rather than faked.
+                    if svc.every_s > 0 {
+                        let now = crate::db::now();
+                        let last = crate::db::last_check_ts(db_path, &local_node, &svc.id);
+                        if !crate::db::is_due(svc.every_s, last, now) {
+                            if let Some((state, detail)) =
+                                crate::db::last_state(db_path, &local_node, &svc.id)
+                            {
+                                out.lock().unwrap().push((i, (state, detail, 0i64), 0.0));
+                                continue;
+                            }
+                            // Never probed before and somehow stored: fall through and probe, which
+                            // is the only way to have an answer at all.
+                        }
+                    }
                     let (triple, ram) = if svc.probe == "process" {
                         let (found, cmd, rss) = snap.process_answer(&svc.target);
                         // A process probe may also name an interface, because the same software ships

@@ -210,7 +210,7 @@ pub fn run(cfg: Config, opts: TailOptions, halt: Arc<AtomicBool>) -> i32 {
 
     while !halt.load(Ordering::SeqCst) {
         let started = Instant::now();
-        let rows = poller::sample(&cfg.services, None, &cfg.db_path);
+        let rows = poller::sample_for(&cfg.services, None, &cfg.db_path, &cfg.node_id);
         let observed_at = db::now();
         let body = build_report(&cfg, &rows, observed_at);
 
@@ -270,6 +270,9 @@ mod tests {
             node_name: String::new(),
             serve: false,
             portainer: None,
+            disk_alert_pct: None,
+            disk_clear_pct: None,
+            cert_alert: false,
             bind: "127.0.0.1".into(),
             port: 8770,
             poll_interval: 30,

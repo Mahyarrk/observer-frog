@@ -16,6 +16,48 @@ use serde_json::{json, Value};
 use std::net::{SocketAddr, UdpSocket};
 use std::time::{Duration, Instant};
 
+/// The pid holding a TCP port, when this user is allowed to know it.
+///
+/// macOS `lsof` answers for any process the caller can see, which includes the whole machine for a
+/// normal user. Linux `ss` prints `pid=` only to root, so an unprivileged call returns `None` and the
+/// caller must say "listening, owner unknown" rather than invent one.
+pub fn listener_owner(port: u16) -> Option<u32> {
+    #[cfg(target_os = "macos")]
+    {
+        let out = std::process::Command::new("lsof")
+            .args(["-nP", "-iTCP", "-sTCP:LISTEN", "-t", &format!(":{port}")])
+            .output()
+            .ok()?;
+        let text = String::from_utf8_lossy(&out.stdout);
+        return text.lines().next()?.trim().parse().ok();
+    }
+    #[cfg(target_os = "linux")]
+    {
+        // `ss` prints `pid=` only to root. Without it there is nothing to report, and a made-up
+        // number would be worse than an honest gap.
+        let out = std::process::Command::new("ss")
+            .args(["-lntpH", &format!("sport = :{port}")])
+            .output()
+            .ok()?;
+        let text = String::from_utf8_lossy(&out.stdout);
+        let pid = text.split("pid=").nth(1)?.split(',').next()?.trim().parse().ok();
+        return pid;
+    }
+    #[cfg(windows)]
+    {
+        let out = std::process::Command::new("netstat").args(["-ano", "-p", "TCP"]).output().ok()?;
+        let text = String::from_utf8_lossy(&out.stdout);
+        for line in text.lines() {
+            if line.contains(&format!(":{port}")) && line.contains("LISTENING") {
+                return line.split_whitespace().last()?.parse().ok();
+            }
+        }
+        return None;
+    }
+    #[allow(unreachable_code)]
+    None
+}
+
 /// Fixed, so neither side needs configuration. Registered with no authority; a collision is a
 /// config error the user can see, not a silent failure.
 pub const DISCOVERY_PORT: u16 = 8790;

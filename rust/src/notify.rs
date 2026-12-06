@@ -246,7 +246,7 @@ pub fn remember_node_name(name: &str) {
     let _ = LOCAL_NODE_NAME.set(name.to_string());
 }
 
-fn local_node_name() -> String {
+pub fn local_node_name() -> String {
     LOCAL_NODE_NAME
         .get()
         .cloned()
@@ -272,7 +272,7 @@ fn device_of(db_path: Option<&std::path::Path>, node_id: &str) -> String {
 
 /// `HH:MM` in this machine's local time. A bare epoch is precise and unreadable; a person reading an
 /// alert wants to know roughly when, and the dashboard has the exact figure.
-fn stamp_of(ts: i64) -> String {
+pub fn stamp_of(ts: i64) -> String {
     if ts <= 0 {
         return String::new();
     }
@@ -1002,6 +1002,85 @@ impl Notifier {
         }
     }
 
+    /// The two host-level alerts: disk, and certificates close to expiry.
+    ///
+    /// Both are threshold rules with one message per crossing, so the stage lives in the settings
+    /// table keyed by what it is about. Passing the values in rather than reading them here keeps the
+    /// rule in `alerts` and the plumbing here, which is the split every other event uses.
+    ///
+    /// `disk` is the reading for *this* machine: a head probes its own disk and receives other
+    /// machines' numbers from their reports, and a tail owns its own. Nothing here reaches across a
+    /// network.
+    pub fn host_alerts(
+        &mut self,
+        cfg: &crate::config::Config,
+        node_label: &str,
+        disk_pct: Option<f64>,
+        certs: &[(String, String, i64)],
+    ) {
+        let Some(path) = self.db_path.clone() else { return };
+        let now = crate::db::now();
+        let mut events = Vec::new();
+
+        if let (Some(marks), Some(pct)) =
+            (crate::alerts::DiskMarks::from_config(cfg.disk_alert_pct, cfg.disk_clear_pct), disk_pct)
+        {
+            // One stage for the machine, not one per service: the alert is about the disk.
+            let key = format!("disk:{}", cfg.node_id);
+            let reported = crate::db::threshold_stage(&path, &key);
+            if let Some(e) = crate::alerts::disk_event(
+                node_label,
+                &cfg.node_id,
+                pct,
+                marks,
+                reported,
+                now,
+                &self.dashboard_url,
+            ) {
+                // Record the new stage before the event leaves. A crash between the two would repeat
+                // one message, which is the harmless direction to fail in.
+                if pct >= marks.alert as f64 {
+                    crate::db::set_threshold_stage(&path, &key, 1);
+                } else {
+                    crate::db::clear_threshold_stage(&path, &key);
+                }
+                events.push(e);
+            }
+        }
+
+        if cfg.cert_alert {
+            for (service_id, service_name, days) in certs {
+                let key = format!("cert:{}:{}", cfg.node_id, service_id);
+                let reported = crate::db::threshold_stage(&path, &key).unwrap_or(0);
+                if let Some(e) = crate::alerts::cert_event(
+                    node_label,
+                    &cfg.node_id,
+                    service_id,
+                    service_name,
+                    *days,
+                    reported,
+                    now,
+                    &self.dashboard_url,
+                ) {
+                    let stage = crate::alerts::cert_stage(*days);
+                    crate::db::set_threshold_stage(&path, &key, stage);
+                    events.push(e);
+                }
+                // A certificate back to a healthy distance re-arms the rule for its next expiry.
+                if crate::alerts::cert_stage(*days) == 0 {
+                    crate::db::clear_threshold_stage(&path, &key);
+                }
+            }
+        }
+
+        if !events.is_empty() {
+            // Through `submit_events`, so a pause and the rate ceiling apply exactly as they do to
+            // an outage. A host alert that ignored a machine pause would be the same defect the
+            // 0.8.1 pause filter had.
+            self.submit_events(events);
+        }
+    }
+
     /// Services that have been down long enough to say so again.
     ///
     /// Six hours from the last message, not from the transition, so a restart mid-outage does not
@@ -1419,6 +1498,64 @@ mod tests {
         // The same service on another machine is a different machine and must still be heard.
         n.submit_events(vec![an_event("node-b", "netdata")]);
         assert_eq!(n.digest.pending.len(), 1, "a pause must not leak to another machine");
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// A host alert is an alert: a machine pause has to hold back disk and certificate messages
+    /// too, or the pause switch covers outages and silently misses the two new rules.
+    #[test]
+    fn a_machine_pause_also_silences_disk_and_certificate_alerts() {
+        let dir = std::env::temp_dir().join(format!("of-hostalerts-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = dir.join("status.db");
+        let _ = std::fs::remove_file(&db);
+        crate::db::init(&db).unwrap();
+
+        let mut cfg = crate::config::Config::default();
+        cfg.node_id = "node-a".into();
+        cfg.disk_alert_pct = Some(90);
+        cfg.cert_alert = true;
+
+        let mut n = Notifier::for_test(db.clone());
+
+        // Unpaused: both speak.
+        n.host_alerts(&cfg, "Box", Some(95.0), &[("nginx".into(), "nginx".into(), 7)]);
+        assert_eq!(n.digest.pending.len(), 2, "disk and certificate should both alert");
+
+        // Reset the stages the first call recorded, then pause the machine.
+        crate::db::clear_threshold_stage(&db, "disk:node-a");
+        crate::db::clear_threshold_stage(&db, "cert:node-a:nginx");
+        n.digest.pending.clear();
+        crate::db::set_pause(&db, "node-a", crate::db::PAUSE_FOREVER).unwrap();
+
+        n.host_alerts(&cfg, "Box", Some(95.0), &[("nginx".into(), "nginx".into(), 7)]);
+        assert!(n.digest.pending.is_empty(), "a paused machine still got a host alert");
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// The stage is what stops a threshold alert repeating every wave.
+    #[test]
+    fn a_disk_alert_is_not_repeated_on_the_next_wave() {
+        let dir = std::env::temp_dir().join(format!("of-diskstage-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = dir.join("status.db");
+        let _ = std::fs::remove_file(&db);
+        crate::db::init(&db).unwrap();
+
+        let mut cfg = crate::config::Config::default();
+        cfg.node_id = "node-a".into();
+        cfg.disk_alert_pct = Some(90);
+
+        let mut n = Notifier::for_test(db.clone());
+        n.host_alerts(&cfg, "Box", Some(93.0), &[]);
+        assert_eq!(n.digest.pending.len(), 1);
+        n.digest.pending.clear();
+
+        // A later wave with the disk still full says nothing new.
+        n.host_alerts(&cfg, "Box", Some(94.0), &[]);
+        assert!(n.digest.pending.is_empty(), "the same crossing alerted twice");
 
         std::fs::remove_dir_all(&dir).ok();
     }

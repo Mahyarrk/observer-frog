@@ -275,7 +275,7 @@ impl App {
             // poll, which re-sampled the boot-time list. That is the "0 services" flicker: 11, 0, 11.
             let live = crate::config::load(Some(&crate::settings::target(&self.cfg)))
                 .unwrap_or_else(|_| self.cfg.clone());
-            let rows = poller::sample(&live.services, None, &live.db_path);
+            let rows = poller::sample_for(&live.services, None, &live.db_path, &live.node_id);
             let ts = now();
             let state_rows: Vec<state::Row> = rows
                 .iter()
