@@ -1614,6 +1614,10 @@ fn route(
                 "tls_cert": cfg.tls_cert.as_ref().map(|_| true).unwrap_or(false),
                 "report_to": cfg.report_to,
                 "poll_interval": cfg.poll_interval,
+                // Off is `null`, not `0`: the UI shows "off" and a zero would look like a real mark.
+                "disk_alert_pct": cfg.disk_alert_pct,
+                "disk_clear_pct": cfg.disk_clear_pct,
+                "cert_alert": cfg.cert_alert,
                 "node_id": cfg.node_id,
                 "config_path": crate::settings::target(&cfg).display().to_string(),
                 "db_path": cfg.db_path.display().to_string(),
