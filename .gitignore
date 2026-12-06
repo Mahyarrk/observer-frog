@@ -74,3 +74,8 @@ build/
 # Rust build output
 rust/target/
 target/
+
+# Release artifacts, staged here by hand for upload. Never source.
+/of-linux-x86_64
+/of-macos-arm64
+/of-windows-x86_64.exe
