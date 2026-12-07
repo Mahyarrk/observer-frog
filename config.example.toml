@@ -70,6 +70,28 @@ report_port = 8771
 #                             # The gap is what stops a disk sitting at the line from flapping.
 # cert_alert = false          # page at 21 days before a certificate expires, then again at 7
 
+# ---------------------------------------------------------------- quiet hours
+# Silence alerts on a schedule, and keep probing. Times are this machine's local clock, because you
+# type the hour you go to bed. A window may cross midnight: 23:00 to 01:00 means the evening of each
+# named day, and the day test applies to the day it opened.
+#
+# [[quiet]]
+# start = "02:00"
+# end   = "04:00"
+# days  = ["sun"]             # mon..sun; omit for every day
+# id    = ""                  # empty means this machine; a service id narrows it
+# label = "weekly backup"     # shown on the card
+
+# ---------------------------------------------------------------- google drive
+# A nightly copy of this install's own archive. Off unless enabled. Needs a Connect once, from the
+# Backup tab, which opens a browser on this machine.
+#
+# [backup.drive]
+# enabled = true
+# folder = "ObserverFrog"     # created if absent
+# keep = 7                    # archives to leave; older ones deleted by this observer-frog
+# hour = 3                    # do not start before this hour, local time
+
 # ---------------------------------------------------------------- notifications
 # Tokens come from the environment, never from this file. Every sink listed receives the same
 # events. Configure these in Settings unless you are provisioning a machine from a script.

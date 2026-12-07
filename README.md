@@ -157,6 +157,17 @@ The tests were written by the AI too, so they encode the same understanding that
 Read the code before you trust it with anything that matters, and treat support as best-effort. The
 licence says no warranty, and here that is not boilerplate.
 
+## Credit where it is due
+
+The Google Drive backup would not exist without **rclone**, which publishes the OAuth client this
+program uses. Google does not hand those out without a cloud project, and rclone has shipped a shared
+one for years so that tools like this one can work without asking every user to register first.
+
+The upload code is [rclone-gdrive-rust](https://github.com/Mahyarrk/rclone-gdrive-rust), which carries
+rclone's client and its 32-byte obscure key, and decrypts the secret at runtime rather than storing it
+in clear. Both are in rclone's source under the MIT licence, copyright 2012 Nick Craig-Wood and
+contributors. Thank you, and sorry about the rate limit.
+
 ## Licence
 
 MIT.

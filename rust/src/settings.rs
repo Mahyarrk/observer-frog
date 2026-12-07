@@ -98,6 +98,57 @@ fn remove_key(text: &str, key: &str) -> String {
     s
 }
 
+/// Set `[backup.drive] enabled`, creating the tables if they are absent.
+///
+/// Nested, so `set_top_level` cannot help. Written as its own small editor rather than a TOML
+/// rewrite, because a full serialise would reformat every comment the operator wrote.
+fn set_drive_enabled(text: &str, on: bool) -> String {
+    let want = if on { "true" } else { "false" };
+    let mut lines: Vec<String> = text.lines().map(|l| l.to_string()).collect();
+
+    // Where `[backup.drive]` starts, and where its keys end.
+    let mut start = None;
+    for (i, l) in lines.iter().enumerate() {
+        if l.trim() == "[backup.drive]" {
+            start = Some(i);
+            break;
+        }
+    }
+
+    match start {
+        Some(i) => {
+            // Replace an existing `enabled` inside the table, else insert one under the header.
+            let mut end = lines.len();
+            for j in i + 1..lines.len() {
+                if lines[j].trim_start().starts_with('[') {
+                    end = j;
+                    break;
+                }
+            }
+            if let Some(k) = (i + 1..end).find(|&j| lines[j].trim_start().starts_with("enabled")) {
+                lines[k] = format!("enabled = {want}");
+            } else {
+                lines.insert(i + 1, format!("enabled = {want}"));
+            }
+        }
+        None => {
+            if !on {
+                // Absent and off are the same thing; do not add a table just to say "off".
+                return text.to_string();
+            }
+            lines.push(String::new());
+            lines.push("[backup.drive]".to_string());
+            lines.push(format!("enabled = {want}"));
+        }
+    }
+
+    let mut s = lines.join("\n");
+    if text.ends_with('\n') {
+        s.push('\n');
+    }
+    s
+}
+
 fn set_top_level(text: &str, key: &str, value: &str) -> String {
     let mut out: Vec<String> = Vec::new();
     let mut replaced = false;
@@ -538,6 +589,16 @@ pub fn apply(path: &Path, changes: &serde_json::Value) -> Result<Vec<String>, St
             }
         }
     }
+    // `[backup.drive] enabled` is a nested key, so it is written into the table rather than at the
+    // top level. Turning it on never starts an upload by itself; the nightly rule still has to fire.
+    if let Some(v) = changes.get("drive_enabled").and_then(|x| x.as_bool()) {
+        let before = text.clone();
+        text = set_drive_enabled(&text, v);
+        if text != before {
+            note(&mut changed, "drive_enabled");
+        }
+    }
+
     if let Some(v) = changes.get("cert_alert").and_then(|x| x.as_bool()) {
         let before = text.clone();
         text = set_top_level(&text, "cert_alert", if v { "true" } else { "false" });
@@ -944,6 +1005,34 @@ pub fn target(cfg: &crate::config::Config) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_drive_toggle_is_written_into_its_own_table() {
+        let before = "[node]\nid = \"n\"\n\n[serve]\nenabled = true\n";
+        let on = set_drive_enabled(before, true);
+        assert!(on.contains("[backup.drive]"), "{on}");
+        assert!(on.contains("id = \"n\""), "the node id was disturbed");
+        let twice = set_drive_enabled(&on, false);
+        assert_eq!(twice.matches("[backup.drive]").count(), 1, "{twice}");
+    }
+
+    #[test]
+    fn turning_drive_off_with_no_table_does_not_create_one() {
+        let before = "[node]\nid = \"n\"\n";
+        assert_eq!(set_drive_enabled(before, false), before);
+    }
+
+    #[test]
+    fn a_key_inside_a_table_is_not_rewritten_as_a_top_level_one() {
+        // `enabled` already exists under `[serve]`; a naive editor would set that one instead.
+        let before = "[serve]\nenabled = true\n";
+        let after = set_drive_enabled(before, true);
+        assert!(after.contains("[backup.drive]"), "{after}");
+        let serve_pos = after.find("[serve]").unwrap();
+        let drive_pos = after.find("[backup.drive]").unwrap();
+        assert!(serve_pos < drive_pos, "{after}");
+        assert!(after[serve_pos..drive_pos].contains("enabled = true"), "{after}");
+    }
 
     #[test]
     fn a_sink_block_round_trips_through_the_parser() {

@@ -1198,6 +1198,7 @@ Shipped so far:
 | 0.8.3 | Every machine has its own node id and report token; plain HTTP keeps answering when a certificate is loaded; a head gets a report port by default; a port override can pick TLS; a manual refresh reads the file rather than the boot copy; a config write that does not move its mtime still reloads; two dependency advisories closed |
 | 0.8.4 | Disk and certificate alerts, both off until asked for; a disk needs two marks so it cannot flap at the line; a certificate speaks at 21 days and again at 7 |
 | 0.8.5 | `observer-frog doctor` names what is wrong without changing it; `verify` proves a backup before the day it is needed; a service can carry its own poll interval |
+| 0.8.6 | Quiet hours on a schedule, silence without stopping the probes; the pause control moves onto the machine's own card; a nightly copy of this install's archive in Google Drive |
 
 **0.8.3 is the current release.** 281 tests, one source tree, three platforms, three published binaries.
 
@@ -1238,6 +1239,41 @@ card amber at three weeks since 0.7.5.
 - `every_s` per service. A `file_age` probe watching a nightly job does not need to run every 30
   seconds to report the same age. A service that is not due keeps its last recorded state: not looked
   at is not the same as down.
+
+### What 0.8.6 added
+
+**Quiet hours.** `[[quiet]]` windows in the config, evaluated every wave, silencing alerts and never
+the probes. The distinction matters: `state::apply_wave` does not consult them, so samples keep
+landing through a window. A schedule that stopped polling would make the uptime chart lie about the
+hours it was quiet, which is the one thing a monitor must not do.
+
+Evaluated in **local time**, because an operator types the hour they go to bed and a UTC rule would
+shift twice a year. A window may **cross midnight**: `23:00` to `01:00` breaks the obvious
+`now >= start && now < end` test, so when the end is earlier than the start the window wraps and the
+day test applies to the day it *opened*. A malformed window refuses the config rather than being
+skipped, because a schedule that silently fails to parse means alerts at 3 a.m.
+
+The filter lives inside `submit_events` beside the pause filter. That placement is deliberate: every
+path arrives through that one function, so a rule written at a call site would be missed by the paths
+that do not pass through it, which is exactly how the machine-pause defect happened in 0.8.1.
+
+**The pause control moved.** It was a nine-option labelled dropdown in the header, competing for width
+with the node selector. It is now a glyph on the machine's own card, in the action slot that already
+held a status pill, and while paused the pill itself reads `Paused, 42m left`. A card that silently
+loses its status reads as broken monitoring rather than as a deliberate silence.
+
+**Google Drive.** A checkbox and a Connect button in the Backup tab. Connect runs the loopback consent
+on its own thread, because it blocks on a browser for up to five minutes and a synchronous route would
+freeze the dashboard mid-click. The token is stored at mode 0600 beside the database, so restoring the
+state directory restores the credential too.
+
+The nightly run is **a date comparison, not a timer**: `last_backup_date < today`, and only after the
+configured hour. Keying on the date is what makes a machine asleep at 03:00 catch up when it wakes
+instead of skipping the night. A failed run records nothing, so the next wave retries; a token Google
+refuses stops attempting altogether, because a dead credential is not something a poll fixes.
+
+The upload half is `rclone-gdrive-rust`, a sibling crate. It ships rclone's published OAuth client, so
+an operator needs no Google Cloud project of their own; observer-frog's README carries the credit.
 
 ### Deliberately not doing
 

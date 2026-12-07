@@ -2039,7 +2039,7 @@ dependencies = [
 
 [[package]]
 name = "observer-frog"
-version = "0.8.3"
+version = "0.8.6"
 dependencies = [
  "aes-gcm",
  "base64 0.22.1",
@@ -2051,6 +2051,7 @@ dependencies = [
  "hmac 0.12.1",
  "libc",
  "p256",
+ "rclone-gdrive-rust",
  "rusqlite",
  "rustls",
  "rustls-pemfile",
@@ -2373,6 +2374,20 @@ checksum = "22e18b0f0062d30d4230b2e85ff77fdfe4326feb054b9783a3460d8435c8ab91"
 dependencies = [
  "crossbeam-deque",
  "crossbeam-utils",
+]
+
+[[package]]
+name = "rclone-gdrive-rust"
+version = "0.1.0"
+dependencies = [
+ "aes",
+ "base64 0.22.1",
+ "ctr",
+ "getrandom 0.2.17",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "ureq",
 ]
 
 [[package]]

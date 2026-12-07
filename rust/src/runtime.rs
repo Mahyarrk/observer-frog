@@ -53,7 +53,9 @@ pub fn build(cfg: &Config, poller_ref: Arc<Mutex<Option<Arc<poller::Poller>>>>) 
     // Telegram's token and approved chats are read from here on every delivery, so a change made
     // in the GUI takes effect on the next alert instead of the next restart.
     .with_db(cfg.db_path.clone())
-    ;
+    // Recurring windows that silence alerts. Empty in every config that never declared one, so this
+    // changes nothing for an existing install.
+    .with_quiet(cfg.quiet.clone());
     let app = Arc::new(App::new(cfg.clone(), cfg.poll_interval));
     *app.notifier.lock().unwrap() = Some(notifier);
     app
@@ -264,6 +266,37 @@ pub fn run(cfg: Config, config_path: Option<PathBuf>, tls: Option<(PathBuf, Path
                             let label = crate::notify::local_node_name();
                             n.host_alerts(&cfg_now, &label, disk_pct, &certs);
                             n.flush(None);
+
+                            // The nightly Drive backup. A date comparison, not a timer: the wave
+                            // already ticks, and keying on the date is what makes a machine asleep
+                            // at 03:00 catch up when it wakes instead of skipping the night.
+                            if cfg_now.drive.enabled {
+                                let today = crate::drive_upload::local_date();
+                                let hour = crate::drive_upload::local_hour();
+                                let st = app.drive.lock().unwrap();
+                                let last_ok = st.last_ok.clone();
+                                let may = st.may_attempt();
+                                drop(st);
+                                let due = crate::drive::is_due(
+                                    last_ok.as_deref(),
+                                    &today,
+                                    hour,
+                                    &cfg_now.drive,
+                                );
+                                if due && may {
+                                    let drive = Arc::clone(&app.drive);
+                                    let cfg_for_run = cfg_now.clone();
+                                    std::thread::Builder::new()
+                                        .name("drive-nightly".into())
+                                        .spawn(move || {
+                                            crate::drive_upload::run_and_record(
+                                                &drive,
+                                                &cfg_for_run,
+                                            );
+                                        })
+                                        .ok();
+                                }
+                            }
                         }
                         // One binary, both roles: this same wave is what gets reported. A separate
                         // reporter thread would probe every service a second time for nothing.
