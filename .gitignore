@@ -79,3 +79,7 @@ target/
 /of-linux-x86_64
 /of-macos-arm64
 /of-windows-x86_64.exe
+
+# The Google Drive token this install obtained for itself. A credential, never source.
+drive-token.json
+*.pre-import

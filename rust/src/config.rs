@@ -471,6 +471,13 @@ pub struct Config {
     pub cert_alert: bool,
     pub services: Vec<Service>,
     pub sinks: Vec<Sink>,
+    /// Recurring windows that silence alerts without stopping the probes.
+    ///
+    /// Empty is the default and reproduces the previous behaviour exactly: an install that never
+    /// mentioned quiet hours keeps alerting at 3 a.m.
+    pub quiet: Vec<crate::quiet::Quiet>,
+    /// Nightly upload of this install's own archive to Google Drive. Off unless configured.
+    pub drive: crate::drive::DriveSettings,
 }
 
 impl Config {
@@ -828,6 +835,18 @@ pub fn load(path: Option<&Path>) -> Result<Config, ConfigError> {
         sinks.push(as_sink(t, &where_)?);
     }
 
+    // Quiet hours. A malformed window refuses the whole config rather than being skipped: a schedule
+    // that silently fails to parse means alerts at 3 a.m., which is what the feature prevents.
+    let mut quiet = Vec::new();
+    for t in tables(raw.get("quiet"), "quiet", &where_)? {
+        quiet.push(crate::quiet::from_table(t, &where_)?);
+    }
+    // `[backup.drive]`: a nested table, so it is looked up rather than iterated as an array.
+    let drive = crate::drive::DriveSettings::from_table(
+        raw.get("backup").and_then(|v| v.as_table()).and_then(|b| b.get("drive"))
+            .and_then(|v| v.as_table()),
+    )?;
+
     // A stable id per machine, not the constant `local`.
     //
     // `local` was the default for every install, so two fresh machines held the same node id. The
@@ -993,6 +1012,8 @@ pub fn load(path: Option<&Path>) -> Result<Config, ConfigError> {
         token_file,
         services,
         sinks,
+        quiet,
+        drive,
     })
 }
 

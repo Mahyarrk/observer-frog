@@ -1,6 +1,6 @@
 [package]
 name = "observer-frog"
-version = "0.8.3"
+version = "0.8.6"
 edition = "2021"
 description = "Status dashboard for the machines you own"
 license = "MIT"
@@ -36,6 +36,9 @@ base64 = "0.22"
 hmac = "0.12"
 bcrypt = "0.19"
 x509-parser = { version = "0.18.1", default-features = false }
+# The Google Drive half of the nightly backup. Synchronous, no async runtime, and it ships rclone's
+# published OAuth client so an operator needs no Google Cloud project of their own.
+rclone-gdrive-rust = { path = "../../gdrive-for-rust" }
 
 # The wizard is Windows-only on purpose. A `target` dependency means the Linux and macOS binaries are
 # byte-identical to what they were before this version, with no GUI code and no extra size.

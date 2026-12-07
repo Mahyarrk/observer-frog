@@ -2003,13 +2003,80 @@
       white-space: nowrap;
     }
 
-    /* Card actions: ignore button + status pill */
+    /* Card actions: ignore button + status pill + pause */
     .card-actions {
       display: flex;
       align-items: center;
       gap: 0.45rem;
       flex-shrink: 0;
     }
+
+    /* The pause control: one glyph while idle, the condition itself while paused. It replaced a
+       labelled nine-option dropdown that sat in the header and competed for width with the node
+       selector, so it must stay small enough to sit beside a status pill. */
+    .pause-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 26px;
+      height: 26px;
+      padding: 0;
+      border-radius: var(--r-pill);
+      background: rgba(100, 116, 139, 0.15);
+      color: var(--text-secondary);
+      border: 1px solid rgba(148, 163, 184, 0.25);
+      cursor: pointer;
+      font-size: 0.8rem;
+      line-height: 1;
+      transition: background 0.15s ease, color 0.15s ease;
+    }
+    .pause-btn:hover { background: rgba(148, 163, 184, 0.28); color: var(--text-primary); }
+
+    /* Paused says so in words, because a card that silently loses its status reads as broken
+       monitoring rather than as a deliberate silence. */
+    .pause-chip {
+      display: inline-flex;
+      align-items: center;
+      height: 26px;
+      padding: 0 0.5rem;
+      border-radius: var(--r-pill);
+      background: rgba(245, 158, 11, 0.16);
+      color: #f59e0b;
+      border: 1px solid rgba(245, 158, 11, 0.35);
+      cursor: pointer;
+      font-family: var(--font-mono);
+      font-size: var(--t-label);
+      font-weight: 600;
+      white-space: nowrap;
+    }
+
+    /* The popover is positioned in viewport coordinates and appended to the body, so it cannot be
+       clipped by a card's overflow or left behind when the list is rebuilt. */
+    .pause-menu {
+      position: fixed;
+      z-index: 60;
+      padding: 0.25rem;
+      border-radius: var(--r-md, 10px);
+      background: var(--surface-raised, #1b2230);
+      border: 1px solid var(--border-subtle);
+      box-shadow: 0 10px 24px rgba(0, 0, 0, 0.45);
+      display: flex;
+      flex-direction: column;
+      gap: 1px;
+    }
+    .pause-menu[hidden] { display: none; }
+    .pause-menu .svc-opt {
+      text-align: left;
+      padding: 0.4rem 0.6rem;
+      border-radius: 6px;
+      background: transparent;
+      border: none;
+      color: var(--text-primary);
+      font: inherit;
+      font-size: 0.85rem;
+      cursor: pointer;
+    }
+    .pause-menu .svc-opt:hover { background: rgba(148, 163, 184, 0.2); }
 
     .ignore-btn {
       font-family: var(--font-mono);
@@ -2195,26 +2262,6 @@
       <div class="header-sub-row">
         <div class="node-bar" id="node-bar" hidden>
           <label class="node-bar-label">NODE</label>
-          <!-- Pause silences alerts without stopping the probes, because the samples are what prove
-               the machine came back. Stored as an absolute deadline server-side, so it survives a
-               restart rather than resetting with one. -->
-          <div class="node-picker" id="pause-picker">
-            <button class="svc-picker-btn" id="pause-btn" type="button"
-                    aria-haspopup="listbox" aria-expanded="false" title="Pause alerts for this machine">
-              <span class="svc-picker-current"><span id="pause-label">Pause</span></span>
-            </button>
-            <div class="svc-picker-menu" id="pause-menu" role="listbox" hidden>
-              <button class="svc-opt" type="button" data-min="0">Resume now</button>
-              <button class="svc-opt" type="button" data-min="15">15 minutes</button>
-              <button class="svc-opt" type="button" data-min="30">30 minutes</button>
-              <button class="svc-opt" type="button" data-min="60">1 hour</button>
-              <button class="svc-opt" type="button" data-min="180">3 hours</button>
-              <button class="svc-opt" type="button" data-min="360">6 hours</button>
-              <button class="svc-opt" type="button" data-min="720">12 hours</button>
-              <button class="svc-opt" type="button" data-min="1440">24 hours</button>
-              <button class="svc-opt" type="button" data-min="-1">Until I resume</button>
-            </div>
-          </div>
           <div class="svc-picker node-picker" id="node-picker">
             <button class="svc-picker-btn" id="node-picker-btn" type="button"
                     aria-haspopup="listbox" aria-expanded="false">
@@ -2656,6 +2703,25 @@
 
             <button class="settings-btn" type="button" id="backup-export">Download a backup</button>
             <p class="settings-hint" id="backup-note"></p>
+
+            <hr style="border:none;border-top:1px solid var(--border);margin:1.4em 0" />
+
+            <h2 class="settings-title">Nightly copy in Google Drive</h2>
+            <p class="settings-hint">
+              The same archive, uploaded once a night into a folder called
+              <strong id="drive-folder">ObserverFrog</strong> and pruned to the newest few.
+              <strong>Treat it as a password</strong> too.
+            </p>
+            <label class="settings-hint" style="display:flex;align-items:center;gap:.5em;cursor:pointer">
+              <input type="checkbox" id="drive-enabled" /> Back up nightly to Google Drive
+            </label>
+            <div style="display:flex;align-items:center;gap:.6em;margin-top:.6em">
+              <button class="settings-btn" type="button" id="drive-connect">Connect</button>
+              <button class="settings-btn" type="button" id="drive-now" hidden>Back up now</button>
+              <button class="settings-btn" type="button" id="drive-disconnect" hidden>Disconnect</button>
+            </div>
+            <p class="settings-hint" id="drive-note"></p>
+            <p class="settings-hint" id="drive-url" style="word-break:break-all"></p>
 
             <hr style="border:none;border-top:1px solid var(--border);margin:1.4em 0" />
 
@@ -3456,6 +3522,7 @@
                 </div>
                 <div class="card-actions">
                   <span class="status-pill ${pillClass}"><span class="dot"></span>${st.toUpperCase()}</span>
+                  ${pauseControl(d.id)}
                 </div>
               </div>
               <div class="device-metrics">
@@ -3540,6 +3607,14 @@
       }
 
       function renderDashboard(data) {
+        // The server knows every machine's pause window; the cards render it. Taking it from the same
+        // payload as the state means the two cannot disagree.
+        if (Array.isArray(data.paused)) {
+          pausedUntil.clear();
+          for (const p of data.paused) {
+            if (p && p.id) pausedUntil.set(p.id, p.until_ts);
+          }
+        }
         if (!data || !Array.isArray(data.services)) return;
 
         // Server is the source of truth for ignore flags; localStorage is only the offline copy.
@@ -4293,74 +4368,217 @@
         } catch (e) { if (note) note.textContent = 'add failed: ' + e; }
       }
 
+      // ---- google drive backup ----
+      // The connect flow blocks on a browser for minutes, so the server runs it on its own thread and
+      // this polls the state. That is why every action here returns immediately and then re-reads.
+      let drivePollTimer = null;
+
+      async function loadDrive() {
+        let d;
+        try {
+          d = await api('/api/backup/drive');
+        } catch (e) {
+          return;
+        }
+        if (!d || d.ok === false) return;
+
+        const box = document.getElementById('drive-enabled');
+        if (box) box.checked = !!d.enabled;
+        const folder = document.getElementById('drive-folder');
+        if (folder) folder.textContent = d.folder || 'ObserverFrog';
+
+        const connect = document.getElementById('drive-connect');
+        const now = document.getElementById('drive-now');
+        const off = document.getElementById('drive-disconnect');
+        const phase = d.phase;
+        const connected = phase === 'connected' || phase === 'failed';
+
+        if (connect) {
+          connect.hidden = connected;
+          connect.disabled = phase === 'connecting';
+          connect.textContent = phase === 'needs_reauth' ? 'Reconnect' : 'Connect';
+        }
+        if (now) now.hidden = !connected;
+        if (off) off.hidden = !connected;
+
+        const note = document.getElementById('drive-note');
+        if (note) note.textContent = d.summary || '';
+        // The URL only exists while waiting, and it is the way in when the browser does not open.
+        const urlP = document.getElementById('drive-url');
+        if (urlP) {
+          if (phase === 'connecting' && d.url) {
+            urlP.innerHTML = 'Approve access here: <a href="' + escapeHtml(d.url) +
+              '" target="_blank" rel="noopener" style="color:var(--accent)">open the sign-in page</a>';
+          } else {
+            urlP.textContent = '';
+          }
+        }
+
+        // While a browser is open somewhere, keep asking. Stopping is what would leave the row stuck
+        // on "waiting" after the user finished.
+        clearTimeout(drivePollTimer);
+        if (phase === 'connecting') {
+          drivePollTimer = setTimeout(loadDrive, 2000);
+        }
+      }
+
+      async function driveAction(path, method) {
+        const note = document.getElementById('drive-note');
+        try {
+          const r = await api(path, { method: method || 'POST' });
+          if (r && r.ok === false && note) note.textContent = r.error || 'that did not work';
+          if (r && r.note && note) note.textContent = r.note;
+        } catch (e) {
+          if (note) note.textContent = 'that did not work';
+        }
+        loadDrive();
+      }
+
+      document.getElementById('drive-connect')?.addEventListener('click', () => driveAction('/api/backup/drive/connect'));
+      document.getElementById('drive-now')?.addEventListener('click', () => driveAction('/api/backup/drive/now'));
+      document.getElementById('drive-disconnect')?.addEventListener('click', () => driveAction('/api/backup/drive/disconnect'));
+
+      // The checkbox writes the config key, so the schedule survives a restart.
+      document.getElementById('drive-enabled')?.addEventListener('change', async (e) => {
+        await api('/api/settings', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ drive_enabled: e.target.checked }),
+        });
+        loadDrive();
+      });
+
       // ---- pause ----
       // A machine-level pause, because restarting a box is the common case and ticking ten services
       // to do it is the reason people switch alerting off entirely.
-      async function setPause(minutes) {
-        const btn = document.getElementById('pause-btn');
-        const label = document.getElementById('pause-label');
-        if (btn) btn.disabled = true;
+      //
+      // The control lives on the machine's own card, not in the header. The card is the machine, and
+      // pausing is something you do to the machine; the header row was already competing for width
+      // with the node selector and the rename button.
+      //
+      // Pauses are keyed by node id, because a head shows other machines' cards and pausing one of
+      // those must pause that machine, not the one whose dashboard you are reading.
+      const pausedUntil = new Map();   // node id -> until_ts (or -1 for indefinite)
+      let pauseMenuFor = null;         // the node id whose popover is open, if any
+
+      /// One machine's action slot: a pause control while idle, the condition while paused.
+      function pauseControl(nodeId) {
+        const until = pausedUntil.get(nodeId);
+        const paused = until !== undefined && (until === -1 || until * 1000 > Date.now());
+        const text = paused ? pauseText(until) : '';
+        const title = paused ? 'Alerts are silent for this machine' : 'Pause alerts for this machine';
+        const cls = paused ? 'pause-chip paused' : 'pause-btn';
+        const glyph = paused ? '&#9208; ' + escapeHtml(text) : '&#9208;';
+        return `<button class="${cls}" type="button" data-pause-node="${escapeHtml(nodeId)}"
+                        title="${title}" aria-haspopup="listbox"
+                        aria-expanded="${pauseMenuFor === nodeId}">${glyph}</button>`;
+      }
+
+      /// How long is left, in the shortest honest phrasing.
+      function pauseText(until) {
+        if (until === -1) return 'Paused, indefinitely';
+        const mins = Math.max(1, Math.round((until * 1000 - Date.now()) / 60000));
+        return mins >= 60 ? 'Paused, ' + Math.round(mins / 60) + 'h left' : 'Paused, ' + mins + 'm left';
+      }
+
+      async function setPause(minutes, nodeId) {
         try {
           const res = await api('/api/pause', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ minutes }),
+            // `id` names the machine. Sending none would pause whichever machine the *head* is,
+            // which is the wrong one as soon as a second card is on screen.
+            body: JSON.stringify({ minutes, id: nodeId }),
           });
-          if (!res || !res.ok) {
-            if (label) label.textContent = (res && res.error) || 'pause failed';
-            return;
+          if (!res || !res.ok) return;
+          if (minutes > 0) {
+            pausedUntil.set(nodeId, res.until_ts);
+          } else {
+            pausedUntil.delete(nodeId);
           }
-          paintPause(minutes > 0 ? res.until_ts : 0);
         } catch (e) {
-          if (label) label.textContent = 'pause failed';
-        } finally {
-          if (btn) btn.disabled = false;
+          // A failed pause changes nothing, and the next poll re-reads the truth from the server.
         }
+        // Re-read rather than patch the DOM: `renderDashboard` already knows how to draw a card, and
+        // a second rendering path is the one that drifts.
+        if (typeof fetchStatus === 'function') fetchStatus(false);
       }
 
-      /// Show how long is left, and keep showing it: a card that silently disappears during a pause
-      /// reads as broken monitoring rather than as a deliberate silence.
-      function paintPause(untilTs) {
-        const label = document.getElementById('pause-label');
-        if (!label) return;
-        // -1 is the indefinite sentinel: no countdown, because there is nothing to count down to.
-        if (untilTs === -1) {
-          label.textContent = 'Paused · indefinitely';
-          return;
+      /// The popover, rendered once and moved: rebuilding it per card would put nine copies in the DOM.
+      function pauseMenu() {
+        let menu = document.getElementById('pause-menu');
+        if (menu) return menu;
+        menu = document.createElement('div');
+        menu.className = 'svc-picker-menu pause-menu';
+        menu.id = 'pause-menu';
+        menu.setAttribute('role', 'listbox');
+        menu.hidden = true;
+        const options = [
+          [0, 'Resume now'], [15, '15 minutes'], [30, '30 minutes'], [60, '1 hour'],
+          [180, '3 hours'], [360, '6 hours'], [720, '12 hours'], [1440, '24 hours'],
+          [-1, 'Until I resume'],
+        ];
+        for (const [mins, label] of options) {
+          const b = document.createElement('button');
+          b.className = 'svc-opt';
+          b.type = 'button';
+          b.dataset.min = String(mins);
+          b.textContent = label;
+          menu.appendChild(b);
         }
-        if (!untilTs || untilTs * 1000 <= Date.now()) {
-          label.textContent = 'Pause';
-          return;
-        }
-        const mins = Math.max(1, Math.round((untilTs * 1000 - Date.now()) / 60000));
-        label.textContent = mins >= 60
-          ? 'Paused · ' + Math.round(mins / 60) + 'h left'
-          : 'Paused · ' + mins + 'm left';
+        // The same capture-phase dismissal the other pickers use, so the tap that closes the menu
+        // also reaches whatever is underneath it.
+        document.addEventListener('pointerdown', (e) => {
+          if (menu.hidden) return;
+          if (!e.target.closest('#pause-menu') && !e.target.closest('[data-pause-node]')) {
+            menu.hidden = true;
+            pauseMenuFor = null;
+            if (typeof fetchStatus === 'function') fetchStatus(false);
+          }
+        }, true);
+        return menu;
       }
 
-      document.getElementById('pause-btn')?.addEventListener('click', (e) => {
-        e.stopPropagation();
-        const menu = document.getElementById('pause-menu');
-        const btn = document.getElementById('pause-btn');
-        if (!menu) return;
-        menu.hidden = !menu.hidden;
-        if (btn) btn.setAttribute('aria-expanded', String(!menu.hidden));
-      });
-      document.querySelectorAll('#pause-menu .svc-opt').forEach((b) => {
-        b.addEventListener('click', () => {
-          document.getElementById('pause-menu').hidden = true;
-          // `|| 0` would turn -1 into 0 and silently mean "resume", so the parse is explicit.
-          const mins = parseInt(b.dataset.min, 10);
-          setPause(Number.isFinite(mins) ? mins : 0);
+      /// Open the menu under the button that was tapped, for that machine.
+      function openPauseMenu(button, nodeId) {
+        const menu = pauseMenu();
+        if (pauseMenuFor === nodeId && !menu.hidden) {
+          menu.hidden = true;
+          pauseMenuFor = null;
+          return;
+        }
+        pauseMenuFor = nodeId;
+        menu.hidden = false;
+        // Position it under the button, in viewport coordinates: the card list is rewritten on every
+        // poll, so anchoring it to the button would leave it behind after the next refresh.
+        const r = button.getBoundingClientRect();
+        menu.style.position = 'fixed';
+        menu.style.top = Math.round(r.bottom + 4) + 'px';
+        // Right-aligned to the button, then pulled back inside the viewport. A menu hanging off the
+        // screen edge is unreachable on a phone.
+        const width = 190;
+        const left = Math.min(Math.max(8, r.right - width), window.innerWidth - width - 8);
+        menu.style.left = Math.round(left) + 'px';
+        menu.style.minWidth = width + 'px';
+        if (!menu.isConnected) document.body.appendChild(menu);
+        menu.querySelectorAll('.svc-opt').forEach((b) => {
+          b.onclick = () => {
+            menu.hidden = true;
+            pauseMenuFor = null;
+            // `|| 0` would turn -1 into 0 and silently mean "resume", so the parse is explicit.
+            const mins = parseInt(b.dataset.min, 10);
+            setPause(Number.isFinite(mins) ? mins : 0, nodeId);
+          };
         });
+      }
+
+      // One delegated listener: the cards are rebuilt constantly, so a listener per card would leak.
+      document.addEventListener('click', (e) => {
+        const btn = e.target.closest('[data-pause-node]');
+        if (!btn) return;
+        e.stopPropagation();
+        openPauseMenu(btn, btn.dataset.pauseNode);
       });
-      // The same capture-phase dismissal the other pickers use, so the tap that closes the menu also
-      // reaches whatever is underneath it.
-      document.addEventListener('pointerdown', (e) => {
-        const menu = document.getElementById('pause-menu');
-        if (!menu || menu.hidden) return;
-        if (!e.target.closest('#pause-picker')) menu.hidden = true;
-      }, true);
 
       // ---- custom entries ----
       // Two kinds behind one form, because they share nothing but a name. `customKind` decides which
@@ -6190,7 +6408,7 @@
           // which looked like "the app thinks I am not subscribed".
           if (b.dataset.subtab === 'notify') { buildRoutes(true); loadPush(true); }
           if (b.dataset.subtab === 'proxy') loadProxy(true);
-          if (b.dataset.subtab === 'backup') backupInit();
+          if (b.dataset.subtab === 'backup') { backupInit(); loadDrive(); }
         });
       });
       try {

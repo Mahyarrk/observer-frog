@@ -55,6 +55,11 @@ pub struct App {
     pub errors: Arc<std::sync::atomic::AtomicU64>,
     pub last_wave_error: Arc<Mutex<Option<String>>>,
     pub notifier: Mutex<Option<crate::notify::Notifier>>,
+    /// The state of the Google Drive connection, and the answer to "what happened last run".
+        ///
+        /// The connect flow blocks on a browser for up to five minutes, so it runs on its own thread
+        /// and reports here. A synchronous route would freeze the whole dashboard mid-click.
+    pub drive: Arc<Mutex<crate::drive_state::DriveState>>,
     pub poll_interval: u64,
     /// Reports this node sent upstream, and the last reason one failed. Zero counters on a pure
     /// head, which is how `status` distinguishes "not configured to report" from "reporting badly".
@@ -85,6 +90,8 @@ impl App {
             errors: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             last_wave_error: Arc::new(Mutex::new(None)),
             notifier: Mutex::new(None),
+            // Seeded from whether a token exists, so a restart does not read as "never connected".
+            drive: Arc::new(Mutex::new(crate::drive_state::DriveState::default())),
             poll_interval,
             reports_ok: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             reports_failed: Arc::new(std::sync::atomic::AtomicU64::new(0)),
@@ -110,6 +117,35 @@ impl App {
     ///
     /// `None` means the node this process runs on. A named node is assembled from the database
     /// rather than the in-memory snapshot, because only the local probe loop keeps one.
+    /// Which machines (or services) are paused right now, and until when.
+    ///
+    /// `-1` is the indefinite sentinel, passed through rather than turned into a date, because the
+    /// card says "indefinitely" and a far-future timestamp would render as a nonsense countdown.
+    fn paused_windows(&self) -> Vec<Value> {
+        let now = db::now();
+        let path = &self.cfg.db_path;
+        let Ok(conn) = db::connect(path) else { return Vec::new() };
+        let Ok(mut st) = conn.prepare("SELECT key, value FROM settings WHERE key LIKE 'paused:%'")
+        else {
+            return Vec::new();
+        };
+        st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+            .map(|rows| {
+                rows.flatten()
+                    .filter_map(|(k, v)| {
+                        let until = v.parse::<i64>().ok()?;
+                        // An expired pause is not a pause. Filtering here keeps the client from
+                        // having to know that a stored timestamp can be in the past.
+                        if until != db::PAUSE_FOREVER && until <= now {
+                            return None;
+                        }
+                        Some(json!({ "id": k.trim_start_matches("paused:"), "until_ts": until }))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
     pub fn snapshot_for(&self, node_id: Option<&str>, with_history: bool) -> Value {
         let target = node_id.unwrap_or(&self.cfg.node_id);
         let mut snap = if target == self.cfg.node_id {
@@ -124,6 +160,9 @@ impl App {
                 "ignored".into(),
                 json!(db::ignored_ids(&self.cfg.db_path, target).unwrap_or_default()),
             );
+            // Every active pause, keyed by the machine it silences. The dashboard draws a card per
+            // machine, so it needs all of them in one payload rather than one request per card.
+            obj.insert("paused".into(), json!(self.paused_windows()));
             if with_history {
                 obj.insert("history".into(), json!(self.history_map_for(target, HISTORY_POINTS)));
                 let last_err = self.last_wave_error.lock().unwrap().clone();
@@ -763,6 +802,10 @@ pub const DASHBOARD_ROUTES: &[&str] = &[
     "/api/push/unsubscribe",
     "/api/push/subscriptions",
     "/api/backup/export",
+    "/api/backup/drive",
+    "/api/backup/drive/connect",
+    "/api/backup/drive/disconnect",
+    "/api/backup/drive/now",
     "/api/backup/import",
 ];
 
@@ -2289,10 +2332,130 @@ fn route(
             }
         }
 
+        // ---- google drive ----------------------------------------------------------------
+        //
+        // The consent flow blocks on a browser for minutes, so it cannot run inside a request: the
+        // dashboard would freeze mid-click. It gets a thread, and the UI polls this state.
+        ("GET", _) if normalized == "/api/backup/drive" => {
+            let state = app.drive.lock().unwrap().clone();
+            let settings = app.cfg.drive.clone();
+            (200, json_ct, json_bytes(&json!({
+                "ok": true,
+                "enabled": settings.enabled,
+                "folder": settings.folder,
+                "keep": settings.keep,
+                "hour": settings.hour,
+                "phase": match state.phase {
+                    crate::drive_state::Phase::Disconnected => "disconnected",
+                    crate::drive_state::Phase::Connecting => "connecting",
+                    crate::drive_state::Phase::Connected => "connected",
+                    crate::drive_state::Phase::NeedsReauth => "needs_reauth",
+                    crate::drive_state::Phase::Failed => "failed",
+                },
+                // The URL is echoed while connecting so a browser that did not open can be opened by
+                // hand; it is the same link the terminal flow prints.
+                "url": state.url,
+                "summary": state.summary(&settings),
+                "last_ok": state.last_ok,
+            })), false)
+        }
+
+        ("POST", _) if normalized == "/api/backup/drive/connect" => {
+            // Refuse a second concurrent flow rather than opening two listeners and two browsers.
+            let mut st = app.drive.lock().unwrap();
+            if st.phase == crate::drive_state::Phase::Connecting {
+                return (409, json_ct, json_bytes(&json!({
+                    "ok": false, "error": "a sign-in is already waiting in the browser"
+                })), false);
+            }
+            *st = crate::drive_state::DriveState {
+                phase: crate::drive_state::Phase::Connecting,
+                url: String::new(),
+                message: String::new(),
+                last_ok: st.last_ok.clone(),
+            };
+            drop(st);
+
+            let drive = Arc::clone(&app.drive);
+            let state_dir = app
+                .cfg
+                .db_path
+                .parent()
+                .map(|p| p.to_path_buf())
+                .unwrap_or_else(|| std::path::PathBuf::from("."));
+            std::thread::Builder::new()
+                .name("drive-consent".into())
+                .spawn(move || {
+                    let finish = |phase: crate::drive_state::Phase, msg: &str| {
+                        let mut s = drive.lock().unwrap();
+                        s.phase = phase;
+                        s.message = msg.to_string();
+                        s.url.clear();
+                    };
+                    let auth = rclone_gdrive_rust::Auth::shared();
+                    match auth.authorize_interactive() {
+                        Ok(token) => {
+                            let store = rclone_gdrive_rust::TokenStore::new(
+                                crate::drive::token_path(&state_dir),
+                            );
+                            match store.save(&token) {
+                                Ok(()) => finish(crate::drive_state::Phase::Connected, ""),
+                                Err(e) => {
+                                    finish(crate::drive_state::Phase::Failed, &e.to_string())
+                                }
+                            }
+                        }
+                        Err(e) => finish(crate::drive_state::Phase::Failed, &e.to_string()),
+                    }
+                })
+                .ok();
+            (200, json_ct, json_bytes(&json!({"ok": true, "started": true})), false)
+        }
+
+        ("POST", _) if normalized == "/api/backup/drive/disconnect" => {
+            let state_dir = app
+                .cfg
+                .db_path
+                .parent()
+                .map(|p| p.to_path_buf())
+                .unwrap_or_else(|| std::path::PathBuf::from("."));
+            let store = rclone_gdrive_rust::TokenStore::new(crate::drive::token_path(&state_dir));
+            match store.clear() {
+                Ok(()) => {
+                    let mut st = app.drive.lock().unwrap();
+                    st.phase = crate::drive_state::Phase::Disconnected;
+                    st.last_ok = None;
+                    st.message.clear();
+                    (200, json_ct, json_bytes(&json!({
+                        "ok": true,
+                        // The honest note: this removes the token here, and Google still holds the
+                        // grant until it is revoked in the account's own settings.
+                        "note": "the token is gone from this machine; revoke the app's access in your Google account to fully disconnect"
+                    })), false)
+                }
+                Err(e) => (500, json_ct, json_bytes(&json!({"ok": false, "error": e.to_string()})), false),
+            }
+        }
+
+        ("POST", _) if normalized == "/api/backup/drive/now" => {
+            // Run it on a thread for the same reason: an upload of a few megabytes over a poor link
+            // must not hold a request open.
+            let drive = Arc::clone(&app.drive);
+            let cfg = app.cfg.clone();
+            std::thread::Builder::new()
+                .name("drive-run".into())
+                .spawn(move || {
+                    crate::drive_upload::run_and_record(&drive, &cfg);
+                })
+                .ok();
+            (200, json_ct, json_bytes(&json!({"ok": true, "started": true})), false)
+        }
+
         // ---- backup ----------------------------------------------------------------------
         //
-        // Export and import only. The operator was explicit: no schedule, no cloud destination, a
-        // button in the GUI. An automatic writer of a secrets archive is a surface nobody asked for.
+        // Export and import. The operator was explicit: no schedule, no cloud destination, a button
+        // in the GUI. The Drive routes above are the exception he asked for, and they upload this
+        // same archive rather than inventing a second format.
         ("GET", _) if normalized == "/api/backup/export" => {
             let mut extra: Vec<(String, std::path::PathBuf)> = Vec::new();
             if let Some(p) = &app.cfg.path {
@@ -3260,9 +3423,11 @@ mod tests {
         assert_eq!(shared, vec!["/api/report", "/api/health"]);
         // The constant is no longer the guard — `every_route_in_the_router_is_classified` scans the
         // match arms themselves. This stays as a cheap smoke check on the literal.
+        // 44: the four Drive routes (status, connect, disconnect, run now) were added and are all
+        // session-gated by being absent from PUBLIC_ROUTES, which is the deliberate classification.
         assert_eq!(
             DASHBOARD_ROUTES.len(),
-            40,
+            44,
             "a route was added; classify it deliberately"
         );
 

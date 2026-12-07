@@ -1067,6 +1067,8 @@ mod tests {
             disk_alert_pct: None,
             disk_clear_pct: None,
             cert_alert: false,
+            quiet: Vec::new(),
+            drive: crate::drive::DriveSettings::default(),
             serve,
             bind: "127.0.0.1".into(),
             port: 8770,

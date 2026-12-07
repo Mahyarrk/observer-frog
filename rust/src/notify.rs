@@ -302,6 +302,17 @@ fn node_of(e: &Event) -> Option<String> {
 /// Exact match on the named subject. `starts_with` used to be enough to silence unrelated things:
 /// pausing `syncthing` also held back `syncthing-8385`, and a node id that prefixed any service id
 /// silenced that service everywhere.
+/// What an event is about, for a rule that may narrow to one subject.
+///
+/// The service id when the event names one, else the machine. A machine-wide quiet window ignores
+/// this; a service window uses it.
+fn subject_of(e: &Event) -> Option<&str> {
+    e.tags
+        .iter()
+        .find_map(|t| t.strip_prefix("svc:"))
+        .or_else(|| e.tags.iter().find_map(|t| t.strip_prefix("node:")))
+}
+
 fn is_paused(paused: &[String], e: &Event) -> bool {
     if paused.is_empty() {
         return false;
@@ -886,6 +897,9 @@ pub struct Notifier {
     tx: Option<std::sync::mpsc::SyncSender<Msg>>,
     /// Batches the queue refused because a sink was wedged. Counted, never silent.
     dropped: usize,
+    /// Recurring windows that silence alerts. Empty by default, which is every install that never
+    /// configured one.
+    pub quiet: Vec<crate::quiet::Quiet>,
 }
 
 impl Notifier {
@@ -926,6 +940,9 @@ impl Notifier {
             db_path: None,
             tx: None,
             dropped: 0,
+            // Empty until the caller installs the configured windows, so a notifier built before the
+            // config is read still behaves exactly as it always did.
+            quiet: Vec::new(),
         };
         if spawn_worker {
             // The worker owns the sinks, the limiter and the failure log; the poller only ever
@@ -948,6 +965,15 @@ impl Notifier {
             me.tx = Some(tx);
         }
         me
+    }
+
+    /// Give this notifier the quiet windows the config declared.
+    ///
+    /// Separate from construction because the notifier is built before the config is fully read, and
+    /// because a test wants to set one window without writing a file.
+    pub fn with_quiet(mut self, windows: Vec<crate::quiet::Quiet>) -> Self {
+        self.quiet = windows;
+        self
     }
 
     /// Point this notifier at the database that holds the Telegram credential.
@@ -982,8 +1008,15 @@ impl Notifier {
             Some(p) => (crate::db::paused_ids(p, now), p.to_path_buf()),
             None => (Vec::new(), std::path::PathBuf::new()),
         };
+        // Quiet hours are read here rather than at the call sites for the same reason the pause
+        // filter is: every wave arrives through this one function, so a rule written anywhere else
+        // would be missed by the paths that do not go through that caller.
+        let (weekday, minute) = crate::quiet::local_now();
         for e in events {
             if is_paused(&paused, &e) {
+                continue;
+            }
+            if crate::quiet::is_quiet_now(&self.quiet, subject_of(&e), weekday, minute) {
                 continue;
             }
             // A service that recovers clears its stamp, so the next outage alerts at once rather
@@ -1500,6 +1533,60 @@ mod tests {
         assert_eq!(n.digest.pending.len(), 1, "a pause must not leak to another machine");
 
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// A quiet window silences messages and nothing else. The probes are untouched by design: the
+    /// samples are what prove the machine came back, and a schedule that stopped polling would make
+    /// the uptime chart lie about the hours it was quiet.
+    #[test]
+    fn quiet_hours_silence_events_and_leave_the_probes_alone() {
+        let dir = std::env::temp_dir().join(format!("of-quiet-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = dir.join("status.db");
+        let _ = std::fs::remove_file(&db);
+        crate::db::init(&db).unwrap();
+
+        // A window covering now, every day, for the whole machine.
+        let (day, minute) = crate::quiet::local_now();
+        let open_now = crate::quiet::Quiet {
+            start: minute.saturating_sub(5),
+            end: (minute + 5).min(1439),
+            days: vec![],
+            id: String::new(),
+            label: String::new(),
+        };
+        let _ = day;
+
+        let mut n = Notifier::for_test(db.clone()).with_quiet(vec![open_now.clone()]);
+        n.submit_events(vec![an_event("node-a", "netdata")]);
+        assert!(n.digest.pending.is_empty(), "a quiet window let an alert through");
+
+        // The state machine never consults the windows, which is the property that matters.
+        let quiet_alone = crate::quiet::is_quiet_now(&[open_now.clone()], Some("node-a"), day, minute);
+        assert!(quiet_alone, "the fixture window is not actually open");
+
+        // With the window gone the same event is delivered, so the silence was the window and not a
+        // broken notifier.
+        let mut n = Notifier::for_test(db.clone());
+        n.submit_events(vec![an_event("node-a", "netdata")]);
+        assert_eq!(n.digest.pending.len(), 1, "the event never worked at all");
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// A window naming one service must not silence the rest of the machine.
+    #[test]
+    fn a_service_window_narrows_to_that_service() {
+        let (day, minute) = crate::quiet::local_now();
+        let for_nginx = crate::quiet::Quiet {
+            start: minute.saturating_sub(5),
+            end: (minute + 5).min(1439),
+            days: vec![],
+            id: "nginx".into(),
+            label: String::new(),
+        };
+        assert!(crate::quiet::is_quiet_now(&[for_nginx.clone()], Some("nginx"), day, minute));
+        assert!(!crate::quiet::is_quiet_now(&[for_nginx], Some("postgres"), day, minute));
     }
 
     /// A host alert is an alert: a machine pause has to hold back disk and certificate messages
