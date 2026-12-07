@@ -42,6 +42,7 @@ pub fn run_once(
     db_path: &Path,
     config_path: Option<&Path>,
     settings: &DriveSettings,
+    node: &str,
 ) -> Result<DriveOutcome, String> {
     let store = TokenStore::new(drive::token_path(state_dir));
     if !store.exists() {
@@ -59,20 +60,49 @@ pub fn run_once(
         .map_err(|e| classify(e))?;
 
     let archive = build_archive(db_path, config_path)?;
-    let name = drive::archive_name(&now_stamp());
+    let name = drive::archive_name(&node, &now_stamp());
     client
         .upload(&folder_id, &name, &archive)
         .map_err(|e| classify(e))?;
 
-    // Retention is ours, not Drive's, so the rule is testable and unchanged by the folder's history.
-    let removed = client
-        .prune(&folder_id, settings.keep, false)
-        .map_err(|e| classify(e))?;
+    // Retention is ours and **scoped to this machine**. The library's `prune` deletes by age across
+    // the whole folder, which would have one machine delete another's backups when several share a
+    // Drive. Filtering on this machine's prefix is the whole fix.
+    let removed = prune_own(&mut client, &folder_id, &node, settings.keep)?;
 
     // The run may have refreshed the access token; storing it saves a refresh next night.
     let _ = store.save(client.token());
 
     Ok(DriveOutcome::Uploaded { name, bytes: archive.len(), removed })
+}
+
+/// Delete this machine's oldest archives beyond `keep`, and nothing else.
+///
+/// Deliberately not the library's folder-wide prune: with two machines in one folder that would
+/// delete the other machine's history, which is the failure this whole naming scheme exists to
+/// prevent.
+fn prune_own(
+    client: &mut Client,
+    folder_id: &str,
+    node: &str,
+    keep: usize,
+) -> Result<Vec<String>, String> {
+    let prefix = drive::archive_prefix(node);
+    let mut mine: Vec<_> = client
+        .list_all(folder_id)
+        .map_err(classify)?
+        .into_iter()
+        .filter(|f| f.name.starts_with(&prefix))
+        .collect();
+    // Newest first, by Drive's creation time rather than by name, so the rule does not depend on the
+    // naming convention holding.
+    mine.sort_by(|a, b| b.created_time.cmp(&a.created_time));
+    let mut removed = Vec::new();
+    for f in mine.into_iter().skip(keep) {
+        client.delete(&f.id).map_err(classify)?;
+        removed.push(f.name);
+    }
+    Ok(removed)
 }
 
 /// Turn a Drive error into the one sentence the settings row shows.
@@ -164,7 +194,13 @@ pub fn run_and_record(
         .map(|p| p.to_path_buf())
         .unwrap_or_else(|| PathBuf::from("."));
 
-    let outcome = match run_once(&state_dir, &cfg.db_path, cfg.path.as_deref(), &cfg.drive) {
+    let outcome = match run_once(
+        &state_dir,
+        &cfg.db_path,
+        cfg.path.as_deref(),
+        &cfg.drive,
+        &cfg.node_name,
+    ) {
         Ok(o) => o,
         // A string here means the local step failed: reading the database, or the archive build.
         Err(why) => {

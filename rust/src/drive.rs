@@ -93,15 +93,65 @@ pub fn is_due(last_ok: Option<&str>, today: &str, hour_now: u32, settings: &Driv
     }
 }
 
-/// The archive name for a given local timestamp, so a folder sorts chronologically as text.
-pub fn archive_name(stamp: &str) -> String {
-    // `2026-12-06T19:22:25` -> `observer-frog-20261206-1922.tar`. T is not a legal character in
-    // enough filesystem contexts to rely on, and a name that sorts is worth more than one that reads.
+/// The archive name, including the machine, so one Drive can hold several machines' backups.
+///
+/// `observer-frog-<node>-20261206-1922.tar`
+///
+/// The node belongs in the name for two reasons, and both are about more than tidiness:
+///
+/// * **Two machines must not fight over one name.** Without it the second machine's upload would
+///   overwrite or duplicate the first's, and a folder would accumulate `(1)` copies.
+/// * **Retention must be per machine.** Deleting by age across a shared folder would have one
+///   machine pruning another's backups, which is the quiet way to lose the thing you were keeping.
+///
+/// The timestamp keeps the text sort chronological, so a folder listing reads as a timeline.
+pub fn archive_name(node: &str, stamp: &str) -> String {
     let digits: String = stamp.chars().filter(|c| c.is_ascii_digit()).collect();
-    if digits.len() < 12 {
-        return format!("observer-frog-{}.tar", digits);
+    let (day, clock) = if digits.len() >= 12 {
+        (digits[0..8].to_string(), digits[8..12].to_string())
+    } else {
+        (digits.clone(), String::new())
+    };
+    let who = node_slug(node);
+    if clock.is_empty() {
+        format!("observer-frog-{who}-{day}.tar")
+    } else {
+        format!("observer-frog-{who}-{day}-{clock}.tar")
     }
-    format!("observer-frog-{}-{}.tar", &digits[0..8], &digits[8..12])
+}
+
+/// The name a machine appears under in a filename.
+///
+/// Lowercase, alphanumerics and single dashes. A display name is free text ("Mahyar's Mac mini"), and
+/// a quote or a slash in a filename is at best ugly and at worst a second bug. Anything that slugifies
+/// to nothing falls back to `node`, which still keeps archives apart by timestamp.
+pub fn node_slug(node: &str) -> String {
+    let mut out = String::new();
+    let mut dash = false;
+    for c in node.chars() {
+        if c.is_ascii_alphanumeric() {
+            out.push(c.to_ascii_lowercase());
+            dash = false;
+        } else if !out.is_empty() && !dash {
+            out.push('-');
+            dash = true;
+        }
+    }
+    let trimmed = out.trim_matches('-').to_string();
+    if trimmed.is_empty() {
+        "node".to_string()
+    } else {
+        // A very long hostname would make an awkward filename; 32 characters is plenty to tell
+        // machines apart and keeps the timestamp visible in a listing.
+        trimmed.chars().take(32).collect()
+    }
+}
+
+/// The prefix every archive from this machine shares, for retention.
+///
+/// `observer-frog-<slug>-`. Pruning filters on this, so one machine never deletes another's backups.
+pub fn archive_prefix(node: &str) -> String {
+    format!("observer-frog-{}-", node_slug(node))
 }
 
 #[cfg(test)]
@@ -190,9 +240,55 @@ hour = 3"#
     fn an_archive_name_sorts_chronologically_as_text() {
         // Retention sorts by creation time from Drive, but a name that also sorts makes a folder
         // readable and makes a wrong ordering obvious at a glance.
-        let a = archive_name("2026-12-06T19:22:25");
-        let b = archive_name("2026-12-07T03:00:00");
-        assert_eq!(a, "observer-frog-20261206-1922.tar");
+        let a = archive_name("mac-mini", "2026-12-06T19:22:25");
+        let b = archive_name("mac-mini", "2026-12-07T03:00:00");
+        assert_eq!(a, "observer-frog-mac-mini-20261206-1922.tar");
         assert!(a < b, "{a} should sort before {b}");
+    }
+
+    #[test]
+    fn two_machines_never_produce_the_same_file_name() {
+        // The reason the node is in the name: one Drive, several machines.
+        let a = archive_name("mac-mini", "2026-12-07T03:00:00");
+        let b = archive_name("miix320", "2026-12-07T03:00:00");
+        assert_ne!(a, b, "two machines collided on one name");
+        assert_eq!(a, "observer-frog-mac-mini-20261207-0300.tar");
+        assert_eq!(b, "observer-frog-miix320-20261207-0300.tar");
+    }
+
+    #[test]
+    fn retention_for_one_machine_cannot_see_anothers_files() {
+        // The prefix is what keeps one machine's prune from deleting another's history.
+        let ours = archive_prefix("Mac mini");
+        assert_eq!(ours, "observer-frog-mac-mini-");
+        let names = [
+            "observer-frog-mac-mini-20261207-0300.tar",
+            "observer-frog-miix320-20261207-0300.tar",
+            "observer-frog-mac-mini-20261206-0300.tar",
+        ];
+        let mine: Vec<&&str> = names.iter().filter(|n| n.starts_with(&ours)).collect();
+        assert_eq!(mine.len(), 2, "the prefix caught the wrong set: {mine:?}");
+        assert!(!mine.iter().any(|n| n.contains("miix")), "{mine:?}");
+    }
+
+    #[test]
+    fn a_free_text_display_name_becomes_a_usable_filename() {
+        // "Mahyar's Mac mini" must not put an apostrophe or a space into a filename.
+        assert_eq!(node_slug("Mahyar's Mac mini"), "mahyar-s-mac-mini");
+        assert_eq!(node_slug("  spaced  out  "), "spaced-out");
+        assert_eq!(node_slug("UPPER"), "upper");
+        // Nothing usable at all still has to be distinguishable, so it falls back to a word rather
+        // than an empty string that would collapse the prefix to `observer-frog--`.
+        assert_eq!(node_slug("***"), "node");
+        assert_eq!(node_slug(""), "node");
+        // A path separator never reaches a filename.
+        assert!(!node_slug("a/b").contains('/'));
+    }
+
+    #[test]
+    fn a_very_long_hostname_is_shortened_so_the_timestamp_stays_visible() {
+        let long = "a".repeat(60);
+        let slug = node_slug(&long);
+        assert_eq!(slug.len(), 32, "{slug}");
     }
 }
