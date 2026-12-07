@@ -2338,7 +2338,12 @@ fn route(
         // dashboard would freeze mid-click. It gets a thread, and the UI polls this state.
         ("GET", _) if normalized == "/api/backup/drive" => {
             let state = app.drive.lock().unwrap().clone();
-            let settings = app.cfg.drive.clone();
+            // Read the file, not the boot copy: the toggle in Settings writes it while the process
+            // keeps running, so `app.cfg` would report the value from whenever the service started.
+            // This is the same defect class as the manual-poll one, caught by the same test shape.
+            let settings = crate::config::load(Some(&crate::settings::target(&app.cfg)))
+                .map(|c| c.drive)
+                .unwrap_or_else(|_| app.cfg.drive.clone());
             (200, json_ct, json_bytes(&json!({
                 "ok": true,
                 "enabled": settings.enabled,
