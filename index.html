@@ -2300,6 +2300,13 @@
         <span>Observer Frog</span>
       </div>
       <p class="auth-hint" id="auth-hint">Checking…</p>
+      <!-- Shown only when the status check failed outright. Without it a stuck screen has no way back
+           except reinstalling the PWA, which is a terrible thing to ask of someone standing in a
+           corridor with a phone. -->
+      <button class="auth-btn" type="button" id="auth-retry" hidden
+              style="margin-top:.7rem;background:transparent;border:1px solid var(--border);color:inherit">
+        Try again
+      </button>
 
       <!-- Signed in with the default password: the dashboard stays shut until this is replaced. -->
       <form id="auth-change-form" hidden>
@@ -3089,7 +3096,20 @@
       // sets it; a `let` further down would be in its temporal dead zone for `showApp`.
       let sessionExpiryShown = false;
 
+      /// The retry button, wired once. It re-runs the same check the boot does, so a recovered
+      /// network needs no reload.
+      document.getElementById('auth-retry')?.addEventListener('click', () => {
+        const btn = document.getElementById('auth-retry');
+        const hint = document.getElementById('auth-hint');
+        if (btn) btn.hidden = true;
+        if (hint) hint.textContent = 'Checking…';
+        checkAuth();
+      });
+
       function showGate(mode, hint, note) {
+        // A successful check hides the retry, so it never lingers on a screen that is working.
+        const retryBtn = document.getElementById('auth-retry');
+        if (retryBtn) retryBtn.hidden = true;
         const gate = document.getElementById('auth-gate');
         const shell = document.getElementById('app-shell');
         setChrome(false);
@@ -3114,6 +3134,8 @@
       }
 
       function showApp() {
+        const retryBtn = document.getElementById('auth-retry');
+        if (retryBtn) retryBtn.hidden = true;
         const gate = document.getElementById('auth-gate');
         const shell = document.getElementById('app-shell');
         if (gate) gate.hidden = true;
@@ -3123,17 +3145,30 @@
         try { sessionExpiryShown = false; } catch (_) {}
       }
 
-      async function checkAuth() {
+      /// Ask the server who we are, and give up quickly if it does not answer.
+      ///
+      /// Two attempts: a PWA resumed from the background often has a socket the OS already dropped,
+      /// and the first request fails instantly while the second succeeds. Beyond that the honest
+      /// report is "cannot reach it", not a spinner that never stops.
+      async function checkAuth(attempt) {
+        const tryNo = attempt || 1;
         let d;
         try {
-          const r = await fetch('api/auth/status', { cache: 'no-store' });
+          const r = await fetchTimed('api/auth/status', { cache: 'no-store' }, 8000);
           d = await r.json();
           // Public on purpose: the gate needs to know whether plain HTTP is a fallback here.
           servedOverTls = !!(d && d.tls_cert);
         } catch (_) {
+          if (tryNo < 2) {
+            // One silent retry: a resumed PWA usually has one dead socket in front of a live one.
+            return checkAuth(tryNo + 1);
+          }
           // The LAN is unreachable. Neutral message, no names: this used to paint a cached
           // snapshot here, which is the leak F11 reversal removes.
-          showGate('login', 'Cannot reach this machine right now.', 'Reconnect to the network and try again.');
+          showGate('login', 'Cannot reach this machine right now.',
+            'Reconnect to the network and try again.');
+          const retry = document.getElementById('auth-retry');
+          if (retry) retry.hidden = false;
           return;
         }
         if (d && d.must_change) {
@@ -4423,8 +4458,8 @@
         // The waiting box: a real link the operator can tap on whatever device they are holding, plus
         // a field to paste back the address Google redirects to. Google only permits a loopback
         // redirect, so a phone can never receive it and would otherwise be stuck on "connecting".
-        const box = document.getElementById('drive-connect-box');
-        if (box) box.hidden = phase !== 'connecting';
+        const waitBox = document.getElementById('drive-connect-box');
+        if (waitBox) waitBox.hidden = phase !== 'connecting';
         const link = document.getElementById('drive-url');
         if (link && phase === 'connecting' && d.url) {
           link.href = d.url;
@@ -5127,6 +5162,22 @@
       // A tiny JSON helper, because the push and backup handlers need the same four lines
       // repeatedly: relative path, same-origin credentials, JSON in, JSON out, and never throw.
       // Paths are relative on purpose — the rest of the page works at / and behind /status/.
+      /// `fetch` with a deadline.
+      ///
+      /// A bare fetch has no timeout, and iOS holds a socket open across a Wi-Fi blip or a service
+      /// restart. The promise then never settles: no error, no retry, and the screen sits on
+      /// "Checking…" forever. Every request in this page goes through here so that a stalled
+      /// connection becomes an error the UI can show instead of silence.
+      async function fetchTimed(path, init, ms) {
+        const ctrl = new AbortController();
+        const timer = setTimeout(() => ctrl.abort(), ms);
+        try {
+          return await fetch(path, Object.assign({}, init, { signal: ctrl.signal }));
+        } finally {
+          clearTimeout(timer);
+        }
+      }
+
       async function api(path, opts) {
         const o = opts || {};
         const init = { credentials: 'same-origin', cache: 'no-store' };
@@ -5136,7 +5187,9 @@
           init.body = JSON.stringify(o.body);
         }
         try {
-          const r = await fetch(path, init);
+          // 30 seconds: generous enough for the archive export, short enough that a dead socket is
+          // reported rather than hung on.
+          const r = await fetchTimed(path, init, o.timeoutMs || 30000);
           const text = await r.text();
           let d = {};
           try { d = text ? JSON.parse(text) : {}; } catch (_) { d = { error: text.slice(0, 120) }; }
