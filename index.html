@@ -2721,7 +2721,23 @@
               <button class="settings-btn" type="button" id="drive-disconnect" hidden>Disconnect</button>
             </div>
             <p class="settings-hint" id="drive-note"></p>
-            <p class="settings-hint" id="drive-url" style="word-break:break-all"></p>
+            <div id="drive-connect-box" hidden>
+              <p class="settings-hint">
+                Approve it in the browser that opens, or open this link on whatever device you are
+                holding. Google only allows the redirect back to this machine, so afterwards the browser
+                will fail to load and the address bar will hold a <code>code=</code>. Paste that
+                address here to finish.
+              </p>
+              <p style="word-break:break-all"><a id="drive-url" href="#" target="_blank" rel="noopener"
+                 style="color:var(--accent)">Open the Google sign-in page</a></p>
+              <div style="display:flex;gap:.5em;align-items:center;flex-wrap:wrap">
+                <input type="text" id="drive-code" placeholder="paste the address the browser ended on"
+                       style="flex:1;min-width:16em" autocomplete="off" autocapitalize="off" spellcheck="false" />
+                <button class="settings-btn" type="button" id="drive-complete">Finish</button>
+                <button class="settings-btn" type="button" id="drive-cancel">Cancel</button>
+              </div>
+              <p class="settings-hint" id="drive-complete-note"></p>
+            </div>
 
             <hr style="border:none;border-top:1px solid var(--border);margin:1.4em 0" />
 
@@ -4403,15 +4419,16 @@
 
         const note = document.getElementById('drive-note');
         if (note) note.textContent = d.summary || '';
-        // The URL only exists while waiting, and it is the way in when the browser does not open.
-        const urlP = document.getElementById('drive-url');
-        if (urlP) {
-          if (phase === 'connecting' && d.url) {
-            urlP.innerHTML = 'Approve access here: <a href="' + escapeHtml(d.url) +
-              '" target="_blank" rel="noopener" style="color:var(--accent)">open the sign-in page</a>';
-          } else {
-            urlP.textContent = '';
-          }
+
+        // The waiting box: a real link the operator can tap on whatever device they are holding, plus
+        // a field to paste back the address Google redirects to. Google only permits a loopback
+        // redirect, so a phone can never receive it and would otherwise be stuck on "connecting".
+        const box = document.getElementById('drive-connect-box');
+        if (box) box.hidden = phase !== 'connecting';
+        const link = document.getElementById('drive-url');
+        if (link && phase === 'connecting' && d.url) {
+          link.href = d.url;
+          link.textContent = 'Open the Google sign-in page';
         }
 
         // While a browser is open somewhere, keep asking. Stopping is what would leave the row stuck
@@ -4435,6 +4452,46 @@
       }
 
       document.getElementById('drive-connect')?.addEventListener('click', () => driveAction('/api/backup/drive/connect'));
+
+      // Finish a flow approved on another device. The pasted text is a whole redirect URL with a
+      // `code=` in it; the server pulls the code out, so trimming it by hand is not required.
+      document.getElementById('drive-complete')?.addEventListener('click', async () => {
+        const field = document.getElementById('drive-code');
+        const note = document.getElementById('drive-complete-note');
+        const input = (field && field.value || '').trim();
+        if (!input) {
+          if (note) note.textContent = 'Paste the address the browser ended on.';
+          return;
+        }
+        if (note) note.textContent = 'finishing…';
+        try {
+          const r = await api('/api/backup/drive/complete', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ input }),
+          });
+          if (r && r.ok) {
+            if (note) note.textContent = '';
+            if (field) field.value = '';
+          } else if (note) {
+            note.textContent = (r && r.error) || 'that code was not accepted';
+          }
+        } catch (e) {
+          if (note) note.textContent = 'that code was not accepted';
+        }
+        loadDrive();
+      });
+
+      // Cancel exists because a consent the operator abandoned would otherwise hold the button
+      // disabled until the five-minute timeout, which reads as a broken button.
+      document.getElementById('drive-cancel')?.addEventListener('click', async () => {
+        const field = document.getElementById('drive-code');
+        const note = document.getElementById('drive-complete-note');
+        if (field) field.value = '';
+        if (note) note.textContent = '';
+        await api('/api/backup/drive/cancel', { method: 'POST' });
+        loadDrive();
+      });
       document.getElementById('drive-now')?.addEventListener('click', () => driveAction('/api/backup/drive/now'));
       document.getElementById('drive-disconnect')?.addEventListener('click', () => driveAction('/api/backup/drive/disconnect'));
 

@@ -33,6 +33,14 @@ pub struct DriveState {
     /// The local date of the last successful upload, `YYYY-MM-DD`. The nightly rule reads this and
     /// nothing else, so a run that failed does not advance it.
     pub last_ok: Option<String>,
+    /// The pending consent request, kept so a code approved on another device can be exchanged.
+    ///
+    /// Google redirects to `127.0.0.1:<port>` on whatever machine holds the browser, and it rejects a
+    /// LAN redirect outright, so a phone can never complete this automatically. It gets a "cannot
+    /// connect" page with the code in its address bar; keeping the request here is what lets that code
+    /// be pasted back and exchanged. Holds a PKCE verifier, so it lives in memory only and is cleared
+    /// the moment the flow ends.
+    pub pending: Option<rclone_gdrive_rust::ConsentRequest>,
 }
 
 impl Default for DriveState {
@@ -42,6 +50,7 @@ impl Default for DriveState {
             url: String::new(),
             message: String::new(),
             last_ok: None,
+            pending: None,
         }
     }
 }
@@ -52,12 +61,18 @@ impl DriveState {
     /// A backup that failed quietly is worse than no backup, so every state has a sentence and none
     /// of them imply success.
     pub fn summary(&self, settings: &DriveSettings) -> String {
+        // A sign-in in progress outranks "off": the operator pressed a button and is waiting, and the
+        // row answering with a configuration note reads as the button having done nothing.
+        if self.phase == Phase::Connecting {
+            return "Approve the sign-in, then paste the address it sends you back to.".to_string();
+        }
         if !settings.enabled {
             return "Off. Tick the box to back up nightly.".to_string();
         }
         match self.phase {
             Phase::Disconnected => "Not connected to Google Drive.".to_string(),
-            Phase::Connecting => "Waiting for you to approve access in the browser.".to_string(),
+            Phase::Connecting => "Approve the sign-in, then paste the address it sends you back to."
+                .to_string(),
             Phase::Connected => match &self.last_ok {
                 Some(d) => format!(
                     "Connected. Folder {}, keeping the newest {}. Last backup {}.",
@@ -107,7 +122,7 @@ mod tests {
             Phase::NeedsReauth,
             Phase::Failed,
         ] {
-            let s = DriveState { phase: phase.clone(), url: String::new(), message: String::new(), last_ok: None };
+            let s = DriveState { phase: phase.clone(), ..Default::default() };
             let text = s.summary(&on());
             assert!(!text.is_empty(), "{phase:?} has no summary");
             // The claim that must never appear without a date behind it.
@@ -117,7 +132,7 @@ mod tests {
 
     #[test]
     fn a_connected_row_that_never_ran_says_so_instead_of_implying_success() {
-        let s = DriveState { phase: Phase::Connected, url: String::new(), message: String::new(), last_ok: None };
+        let s = DriveState { phase: Phase::Connected, ..Default::default() };
         let text = s.summary(&on());
         assert!(text.contains("No backup has run yet"), "{text}");
     }
@@ -126,9 +141,8 @@ mod tests {
     fn a_connected_row_with_a_date_names_it() {
         let s = DriveState {
             phase: Phase::Connected,
-            url: String::new(),
-            message: String::new(),
             last_ok: Some("2026-12-06".into()),
+            ..Default::default()
         };
         let text = s.summary(&on());
         assert!(text.contains("2026-12-06"), "{text}");
@@ -138,26 +152,26 @@ mod tests {
     #[test]
     fn off_says_off_even_when_a_token_is_stored() {
         // Unticking the box must not leave a row implying nightly backups are happening.
-        let s = DriveState { phase: Phase::Connected, url: String::new(), message: String::new(), last_ok: Some("2026-12-06".into()) };
+        let s = DriveState { phase: Phase::Connected, last_ok: Some("2026-12-06".into()), ..Default::default() };
         let text = s.summary(&DriveSettings::default());
         assert!(text.starts_with("Off"), "{text}");
     }
 
     #[test]
     fn a_dead_credential_stops_attempts_and_a_quota_does_not() {
-        let needs = DriveState { phase: Phase::NeedsReauth, url: String::new(), message: String::new(), last_ok: None };
+        let needs = DriveState { phase: Phase::NeedsReauth, ..Default::default() };
         assert!(!needs.may_attempt(), "a dead token must not be retried every wave");
 
-        let failed = DriveState { phase: Phase::Failed, url: String::new(), message: "quota".into(), last_ok: None };
+        let failed = DriveState { phase: Phase::Failed, message: "quota".into(), ..Default::default() };
         assert!(failed.may_attempt(), "a transient failure should be retried");
 
-        let ready = DriveState { phase: Phase::Connected, url: String::new(), message: String::new(), last_ok: None };
+        let ready = DriveState { phase: Phase::Connected, ..Default::default() };
         assert!(ready.may_attempt());
     }
 
     #[test]
     fn a_failure_reason_is_carried_into_the_row_rather_than_swallowed() {
-        let s = DriveState { phase: Phase::Failed, url: String::new(), message: "quota exceeded".into(), last_ok: None };
+        let s = DriveState { phase: Phase::Failed, message: "quota exceeded".into(), ..Default::default() };
         assert!(s.summary(&on()).contains("quota exceeded"));
     }
 }

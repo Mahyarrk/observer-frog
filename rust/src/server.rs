@@ -804,6 +804,8 @@ pub const DASHBOARD_ROUTES: &[&str] = &[
     "/api/backup/export",
     "/api/backup/drive",
     "/api/backup/drive/connect",
+    "/api/backup/drive/complete",
+    "/api/backup/drive/cancel",
     "/api/backup/drive/disconnect",
     "/api/backup/drive/now",
     "/api/backup/import",
@@ -2368,16 +2370,34 @@ fn route(
         ("POST", _) if normalized == "/api/backup/drive/connect" => {
             // Refuse a second concurrent flow rather than opening two listeners and two browsers.
             let mut st = app.drive.lock().unwrap();
+            // A second press returns the link already in flight rather than refusing: a double tap is
+            // ordinary on a phone, and the operator needs the URL either way.
             if st.phase == crate::drive_state::Phase::Connecting {
-                return (409, json_ct, json_bytes(&json!({
-                    "ok": false, "error": "a sign-in is already waiting in the browser"
+                let url = st.url.clone();
+                return (200, json_ct, json_bytes(&json!({
+                    "ok": true, "started": false, "url": url
                 })), false);
             }
+            // Build the request here so the URL can be shown before the wait starts, and so the
+            // verifier is available to the paste-back route when this device cannot receive the
+            // redirect. Google only accepts a loopback redirect, so a phone never can.
+            let auth = rclone_gdrive_rust::Auth::shared();
+            let pending = match auth.begin() {
+                Ok(p) => p,
+                Err(e) => {
+                    return (500, json_ct, json_bytes(&json!({
+                        "ok": false, "error": e.to_string()
+                    })), false);
+                }
+            };
+            let url = pending.request.url.clone();
+            let request = pending.request.clone();
             *st = crate::drive_state::DriveState {
                 phase: crate::drive_state::Phase::Connecting,
-                url: String::new(),
+                url: url.clone(),
                 message: String::new(),
                 last_ok: st.last_ok.clone(),
+                pending: Some(request),
             };
             drop(st);
 
@@ -2397,8 +2417,10 @@ fn route(
                         s.message = msg.to_string();
                         s.url.clear();
                     };
+                    // The browser on *this* machine can still complete the flow by itself; the
+                    // paste-back route is for every other device.
                     let auth = rclone_gdrive_rust::Auth::shared();
-                    match auth.authorize_interactive() {
+                    match auth.finish(pending) {
                         Ok(token) => {
                             let store = rclone_gdrive_rust::TokenStore::new(
                                 crate::drive::token_path(&state_dir),
@@ -2414,7 +2436,75 @@ fn route(
                     }
                 })
                 .ok();
-            (200, json_ct, json_bytes(&json!({"ok": true, "started": true})), false)
+            (200, json_ct, json_bytes(&json!({"ok": true, "started": true, "url": url})), false)
+        }
+
+        ("POST", _) if normalized == "/api/backup/drive/complete" => {
+            // Finish a flow approved on another device. Google only accepts a loopback redirect, so a
+            // phone lands on "cannot connect" with the code in its address bar; this takes that text.
+            let body: Value = serde_json::from_slice(&req.body).unwrap_or(json!({}));
+            let input = body.get("input").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+            if input.is_empty() {
+                return (400, json_ct, json_bytes(&json!({
+                    "ok": false, "error": "paste the address the browser ended on"
+                })), false);
+            }
+            // The pending request is the real test, not the phase: the loopback listener gives up
+            // after five minutes, and an operator finishing on a phone may be slower than that. The
+            // code Google issued is still valid, so the paste path must survive the listener timing
+            // out — otherwise a slow approval reports "press Connect first" for no reason.
+            let pending = {
+                let st = app.drive.lock().unwrap();
+                st.pending.clone()
+            };
+            let Some(request) = pending else {
+                return (409, json_ct, json_bytes(&json!({
+                    "ok": false, "error": "no sign-in is waiting; press Connect first"
+                })), false);
+            };
+
+            let state_dir = app
+                .cfg
+                .db_path
+                .parent()
+                .map(|p| p.to_path_buf())
+                .unwrap_or_else(|| std::path::PathBuf::from("."));
+            let auth = rclone_gdrive_rust::Auth::shared();
+            match auth.exchange_pasted(&input, &request) {
+                Ok(token) => {
+                    let store = rclone_gdrive_rust::TokenStore::new(
+                        crate::drive::token_path(&state_dir),
+                    );
+                    match store.save(&token) {
+                        Ok(()) => {
+                            let mut st = app.drive.lock().unwrap();
+                            st.phase = crate::drive_state::Phase::Connected;
+                            st.message.clear();
+                            st.url.clear();
+                            st.pending = None;
+                            (200, json_ct, json_bytes(&json!({"ok": true})), false)
+                        }
+                        Err(e) => (500, json_ct, json_bytes(&json!({
+                            "ok": false, "error": e.to_string()
+                        })), false),
+                    }
+                }
+                Err(e) => (400, json_ct, json_bytes(&json!({
+                    "ok": false, "error": e.to_string()
+                })), false),
+            }
+        }
+
+        ("POST", _) if normalized == "/api/backup/drive/cancel" => {
+            // The listener thread exits on its own timeout; this only clears the state so the button
+            // is usable again immediately instead of for five minutes looking dead.
+            let mut st = app.drive.lock().unwrap();
+            st.pending = None;
+            st.url.clear();
+            if st.phase == crate::drive_state::Phase::Connecting {
+                st.phase = crate::drive_state::Phase::Disconnected;
+            }
+            (200, json_ct, json_bytes(&json!({"ok": true})), false)
         }
 
         ("POST", _) if normalized == "/api/backup/drive/disconnect" => {
@@ -3428,11 +3518,11 @@ mod tests {
         assert_eq!(shared, vec!["/api/report", "/api/health"]);
         // The constant is no longer the guard — `every_route_in_the_router_is_classified` scans the
         // match arms themselves. This stays as a cheap smoke check on the literal.
-        // 44: the four Drive routes (status, connect, disconnect, run now) were added and are all
+        // 46: six Drive routes (status, connect, complete, cancel, disconnect, run now), all
         // session-gated by being absent from PUBLIC_ROUTES, which is the deliberate classification.
         assert_eq!(
             DASHBOARD_ROUTES.len(),
-            44,
+            46,
             "a route was added; classify it deliberately"
         );
 
