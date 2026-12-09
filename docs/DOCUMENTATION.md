@@ -915,7 +915,7 @@ Each has a test named after it.
 | I2 | A service absent from an authoritative payload is `no longer reporting` after 4 absences |
 | I3 | An empty payload is a broken poll, not N simultaneous deaths |
 | I4 | First sighting seeds state silently |
-| I5 | `ignored` services still alert, but leave uptime, MTTR and incident counts |
+| I5 | `ignored` services never alert and never repeat, and leave uptime, MTTR and incident counts |
 | I6 | The ignored flag is read at serve time, never baked into a snapshot |
 | I7 | Every route renders the same event; ntfy sends headers, a webhook sends JSON |
 | I8 | No notifier goes through a proxy unless the operator ticks it and names the endpoint |
