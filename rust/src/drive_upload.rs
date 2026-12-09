@@ -55,25 +55,28 @@ pub fn run_once(
     };
 
     let mut client = Client::from_env(token).map_err(|e| e.to_string())?;
-    let folder_id = client
-        .ensure_folder(&settings.folder)
-        .map_err(|e| classify(e))?;
 
-    let archive = build_archive(db_path, config_path)?;
-    let name = drive::archive_name(&node, &now_stamp());
-    client
-        .upload(&folder_id, &name, &archive)
-        .map_err(|e| classify(e))?;
+    // Any step may refresh the access token, and the refreshed value is worth keeping even if the
+    // step after it fails. Discarding it made the next run refresh again from the same stale token,
+    // which is how `expires_at` stayed at its sentinel after a run that had in fact authenticated.
+    let result = (|| -> Result<DriveOutcome, String> {
+        let folder_id = client
+            .ensure_folder(&settings.folder)
+            .map_err(classify)?;
+        let archive = build_archive(db_path, config_path)?;
+        let name = drive::archive_name(&node, &now_stamp());
+        client.upload(&folder_id, &name, &archive).map_err(classify)?;
 
-    // Retention is ours and **scoped to this machine**. The library's `prune` deletes by age across
-    // the whole folder, which would have one machine delete another's backups when several share a
-    // Drive. Filtering on this machine's prefix is the whole fix.
-    let removed = prune_own(&mut client, &folder_id, &node, settings.keep)?;
+        // Retention is ours and **scoped to this machine**. The library's `prune` deletes by age
+        // across the whole folder, which would have one machine delete another's backups when several
+        // share a Drive. Filtering on this machine's prefix is the whole fix.
+        let removed = prune_own(&mut client, &folder_id, &node, settings.keep)?;
+        Ok(DriveOutcome::Uploaded { name, bytes: archive.len(), removed })
+    })();
 
-    // The run may have refreshed the access token; storing it saves a refresh next night.
+    // Whatever happened, keep a refreshed token: it is a credential this run earned.
     let _ = store.save(client.token());
-
-    Ok(DriveOutcome::Uploaded { name, bytes: archive.len(), removed })
+    result
 }
 
 /// Delete this machine's oldest archives beyond `keep`, and nothing else.
@@ -110,7 +113,18 @@ fn prune_own(
 /// The distinction the caller acts on: `NeedsReauth` stops attempting, everything else retries on the
 /// next wave.
 fn classify(e: DriveError) -> String {
-    e.to_string()
+    // Google's quota body is a page of JSON with a help link. The settings row has room for one
+    // sentence, and what the operator needs from it is "wait" versus "do something".
+    let text = e.to_string();
+    if text.contains("rateLimitExceeded") || text.contains("RATE_LIMIT_EXCEEDED") {
+        return "Google Drive is rate-limiting requests right now; it will retry".to_string();
+    }
+    if text.contains("SERVICE_DISABLED") || text.contains("has not been used") {
+        return "the Drive API is not enabled for this client".to_string();
+    }
+    // Anything else, clipped so a wall of JSON cannot escape into the UI.
+    let one_line: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    one_line.chars().take(180).collect()
 }
 
 /// A local timestamp for the archive name, `YYYY-MM-DDTHH:MM:SS`.
@@ -185,6 +199,23 @@ pub fn local_hour() -> u32 {
 /// The date advances only on `Uploaded`. Everything else leaves it alone, so the next wave tries
 /// again instead of the night being marked as done.
 pub fn run_and_record(
+    state: &std::sync::Arc<std::sync::Mutex<crate::drive_state::DriveState>>,
+    cfg: &crate::config::Config,
+) {
+    // Single flight. Enabling the checkbox makes the wave due, and pressing "Back up now" at the same
+    // moment used to start a second run — two identical archives in the folder.
+    {
+        let mut s = state.lock().unwrap();
+        if s.running {
+            return;
+        }
+        s.running = true;
+    }
+    run_and_record_inner(state, cfg);
+    state.lock().unwrap().running = false;
+}
+
+fn run_and_record_inner(
     state: &std::sync::Arc<std::sync::Mutex<crate::drive_state::DriveState>>,
     cfg: &crate::config::Config,
 ) {

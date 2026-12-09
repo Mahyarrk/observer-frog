@@ -107,7 +107,12 @@ pub fn is_due(last_ok: Option<&str>, today: &str, hour_now: u32, settings: &Driv
 /// The timestamp keeps the text sort chronological, so a folder listing reads as a timeline.
 pub fn archive_name(node: &str, stamp: &str) -> String {
     let digits: String = stamp.chars().filter(|c| c.is_ascii_digit()).collect();
-    let (day, clock) = if digits.len() >= 12 {
+    // Seconds are kept when the stamp has them. Without them two runs inside one minute produce the
+    // same name, which is how a folder got two identical archives — one from the wave and one from the
+    // button. Single-flight stops the common case; the second is what stops the rest.
+    let (day, clock) = if digits.len() >= 14 {
+        (digits[0..8].to_string(), digits[8..14].to_string())
+    } else if digits.len() >= 12 {
         (digits[0..8].to_string(), digits[8..12].to_string())
     } else {
         (digits.clone(), String::new())
@@ -242,7 +247,7 @@ hour = 3"#
         // readable and makes a wrong ordering obvious at a glance.
         let a = archive_name("mac-mini", "2026-12-06T19:22:25");
         let b = archive_name("mac-mini", "2026-12-07T03:00:00");
-        assert_eq!(a, "observer-frog-mac-mini-20261206-1922.tar");
+        assert_eq!(a, "observer-frog-mac-mini-20261206-192225.tar");
         assert!(a < b, "{a} should sort before {b}");
     }
 
@@ -252,8 +257,8 @@ hour = 3"#
         let a = archive_name("mac-mini", "2026-12-07T03:00:00");
         let b = archive_name("miix320", "2026-12-07T03:00:00");
         assert_ne!(a, b, "two machines collided on one name");
-        assert_eq!(a, "observer-frog-mac-mini-20261207-0300.tar");
-        assert_eq!(b, "observer-frog-miix320-20261207-0300.tar");
+        assert_eq!(a, "observer-frog-mac-mini-20261207-030000.tar");
+        assert_eq!(b, "observer-frog-miix320-20261207-030000.tar");
     }
 
     #[test]
