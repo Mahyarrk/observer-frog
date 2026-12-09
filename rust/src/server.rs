@@ -43,6 +43,21 @@ fn now() -> i64 {
 }
 
 /// Holds the shared runtime pieces; each request handler reads from here.
+/// The Drive state a fresh process starts with: whatever the token file implies.
+///
+/// A token on disk means "connected, not yet verified this boot". Reporting `Disconnected` instead
+/// would make a working install look unconfigured every time the service restarted.
+fn drive_state_seeded(cfg: &Config) -> crate::drive_state::DriveState {
+    let mut st = crate::drive_state::DriveState::default();
+    if let Some(dir) = cfg.db_path.parent() {
+        let store = rclone_gdrive_rust::TokenStore::new(crate::drive::token_path(dir));
+        if store.exists() {
+            st.phase = crate::drive_state::Phase::Connected;
+        }
+    }
+    st
+}
+
 pub struct App {
     pub cfg: Config,
     pub started_ts: i64,
@@ -78,6 +93,7 @@ pub struct App {
 
 impl App {
     pub fn new(cfg: Config, poll_interval: u64) -> Self {
+        let drive_state = drive_state_seeded(&cfg);
         Self {
             cfg,
             started_ts: now(),
@@ -91,7 +107,9 @@ impl App {
             last_wave_error: Arc::new(Mutex::new(None)),
             notifier: Mutex::new(None),
             // Seeded from whether a token exists, so a restart does not read as "never connected".
-            drive: Arc::new(Mutex::new(crate::drive_state::DriveState::default())),
+            // The comment claimed this before the code did it, which is how a stored token came back
+            // as "Disconnected" after every restart.
+            drive: Arc::new(Mutex::new(drive_state)),
             poll_interval,
             reports_ok: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             reports_failed: Arc::new(std::sync::atomic::AtomicU64::new(0)),
@@ -2397,6 +2415,7 @@ fn route(
                 url: url.clone(),
                 message: String::new(),
                 last_ok: st.last_ok.clone(),
+                running: false,
                 pending: Some(request),
             };
             drop(st);

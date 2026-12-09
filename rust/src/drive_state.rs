@@ -33,6 +33,13 @@ pub struct DriveState {
     /// The local date of the last successful upload, `YYYY-MM-DD`. The nightly rule reads this and
     /// nothing else, so a run that failed does not advance it.
     pub last_ok: Option<String>,
+    /// Whether a backup is running right now.
+    ///
+    /// Without this, two callers both start one: enabling the checkbox makes the wave consider the
+    /// night due, and pressing "Back up now" at the same moment starts a second. Two uploads of the
+    /// same archive landed in the folder with the same name, which is exactly what happened the first
+    /// time this was switched on.
+    pub running: bool,
     /// The pending consent request, kept so a code approved on another device can be exchanged.
     ///
     /// Google redirects to `127.0.0.1:<port>` on whatever machine holds the browser, and it rejects a
@@ -50,6 +57,7 @@ impl Default for DriveState {
             url: String::new(),
             message: String::new(),
             last_ok: None,
+            running: false,
             pending: None,
         }
     }
