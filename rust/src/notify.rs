@@ -179,9 +179,14 @@ pub fn events_from_changes(changes: &[Change], dashboard_url: &str, db_path: Opt
             continue;
         }
         if c.is_outage() {
-            let suffix = if c.ignored { " (ignored)" } else { "" };
+            // Ignored means "I know about this", so it does not page. It used to arrive anyway with
+            // "(ignored)" appended, which is not what the word means and not what an operator who
+            // ticked it asked for.
+            if c.ignored {
+                continue;
+            }
             events.push(Event {
-                title: format!("🔴 {} is down{}", c.name, suffix),
+                title: format!("🔴 {} is down", c.name),
                 head: String::new(),
                 message: format!(
                     "{}\n🖥  {}\n🕒 {}",
@@ -1019,6 +1024,18 @@ impl Notifier {
             if crate::quiet::is_quiet_now(&self.quiet, subject_of(&e), weekday, minute) {
                 continue;
             }
+            // Ignored services are filtered here as well as where events are built, because this is
+            // the one function every path passes through: a rule written only at the builder was
+            // missed by anything that constructs an event directly.
+            if let (Some(node), Some(svc)) = (node_of(&e), service_of(&e)) {
+                if !paths.as_os_str().is_empty()
+                    && crate::db::ignored_ids(&paths, &node)
+                        .map(|ids| ids.iter().any(|i| i == &svc))
+                        .unwrap_or(false)
+                {
+                    continue;
+                }
+            }
             // A service that recovers clears its stamp, so the next outage alerts at once rather
             // than waiting out the previous one's interval. The stamp is per node, because two
             // machines watching the same service are two different histories.
@@ -1130,6 +1147,14 @@ impl Notifier {
             // A service that is no longer in the config is not down, it is gone. Without this a
             // deleted service kept repeating every six hours: the row outlives the config.
             if node_id == local_node && !live.iter().any(|l| l == &id) {
+                continue;
+            }
+            // An ignored service does not repeat either: the whole point of ignoring a permanently
+            // down container is to stop hearing about it every six hours.
+            if crate::db::ignored_ids(&path, &node_id)
+                .map(|ids| ids.iter().any(|i| i == &id))
+                .unwrap_or(false)
+            {
                 continue;
             }
             let last = crate::db::last_alerted(&path, &node_id, &id).unwrap_or(0);
@@ -1531,6 +1556,34 @@ mod tests {
         // The same service on another machine is a different machine and must still be heard.
         n.submit_events(vec![an_event("node-b", "netdata")]);
         assert_eq!(n.digest.pending.len(), 1, "a pause must not leak to another machine");
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Ignoring a down service has to stop the reminders, not just relabel them.
+    ///
+    /// The case that found this: a container that is intentionally stopped, marked ignored, and then
+    /// announced every six hours anyway. The operator's word for "ignored" is the spec.
+    #[test]
+    fn an_ignored_service_does_not_alert_and_does_not_repeat() {
+        let dir = std::env::temp_dir().join(format!("of-ignored-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = dir.join("status.db");
+        let _ = std::fs::remove_file(&db);
+        crate::db::init(&db).unwrap();
+        {
+            let conn = crate::db::connect(&db).unwrap();
+            conn.execute("INSERT INTO ignored VALUES ('node-a','docker')", []).unwrap();
+        }
+
+        // A fresh outage on the ignored service produces nothing.
+        let mut n = Notifier::for_test(db.clone());
+        n.submit_events(vec![an_event("node-a", "docker")]);
+        assert!(n.digest.pending.is_empty(), "an ignored service still alerted");
+
+        // And a different service on the same machine is unaffected.
+        n.submit_events(vec![an_event("node-a", "nginx")]);
+        assert_eq!(n.digest.pending.len(), 1, "the ignore leaked to another service");
 
         std::fs::remove_dir_all(&dir).ok();
     }
