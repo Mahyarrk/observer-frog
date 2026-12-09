@@ -2552,6 +2552,15 @@ fn route(
         }
 
         ("POST", _) if normalized == "/api/backup/drive/now" => {
+            // Say whether it actually started. The thread refuses when a run is already in flight, so
+            // answering "started" unconditionally told a caller its press did something when the guard
+            // had declined it — harmless, but an API that reports an untruth is worse than one that
+            // reports a refusal.
+            if app.drive.lock().unwrap().running {
+                return (200, json_ct, json_bytes(&json!({
+                    "ok": true, "started": false, "reason": "a backup is already running"
+                })), false);
+            }
             // Run it on a thread for the same reason: an upload of a few megabytes over a poor link
             // must not hold a request open.
             let drive = Arc::clone(&app.drive);
