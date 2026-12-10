@@ -18,6 +18,8 @@ pub enum DriveOutcome {
     /// The token exists and Google refused it. Distinct from `NotConnected` because the fix differs:
     /// one needs a sign-in, the other says the credential is dead and must be replaced.
     NeedsReauth,
+    /// A token may be stored, but no OAuth client is configured, so it cannot be refreshed.
+    NeedsClient,
 }
 
 /// Build the archive the export route also serves, so a restore from Drive is the same path.
@@ -54,9 +56,11 @@ pub fn run_once(
         Err(_) => return Ok(DriveOutcome::NeedsReauth),
     };
 
-    // The client the token was minted with. Falling back to `from_env` here would quietly ignore the
-    // operator's own client and try to refresh against the shared one, which never succeeds.
-    let (cid, secret) = settings.credentials();
+    // A token can only be refreshed by the client that issued it, so without a client there is
+    // nothing to do with a stored token except say so.
+    let Some((cid, secret)) = settings.credentials() else {
+        return Ok(DriveOutcome::NeedsClient);
+    };
     let mut client = Client::new(token, cid, secret);
 
     // Any step may refresh the access token, and the refreshed value is worth keeping even if the
@@ -257,6 +261,10 @@ fn run_and_record_inner(
         }
         DriveOutcome::NotConnected => {
             s.phase = crate::drive_state::Phase::Disconnected;
+            s.message.clear();
+        }
+        DriveOutcome::NeedsClient => {
+            s.phase = crate::drive_state::Phase::NeedsClient;
             s.message.clear();
         }
         DriveOutcome::NeedsReauth => {

@@ -4609,10 +4609,14 @@
         const off = document.getElementById('drive-disconnect');
         const phase = d.phase;
         const connected = phase === 'connected' || phase === 'failed';
+        // Nothing to connect with until the operator supplies a client. Offering a button that can
+        // only fail — or worse, that connects as somebody else's application — is not a button.
+        const hasClient = !!d.own_client;
 
         if (connect) {
           connect.hidden = connected;
-          connect.disabled = phase === 'connecting';
+          connect.disabled = phase === 'connecting' || !hasClient;
+          connect.title = hasClient ? '' : 'Add an OAuth client id and secret first';
           connect.textContent = phase === 'needs_reauth' ? 'Reconnect' : 'Connect';
         }
         if (now) now.hidden = !connected;

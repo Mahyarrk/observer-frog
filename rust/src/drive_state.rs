@@ -20,6 +20,8 @@ pub enum Phase {
     NeedsReauth,
     /// The last attempt failed for a reason that is worth retrying, such as a quota.
     Failed,
+    /// No OAuth client configured, so no sign-in and no refresh is possible.
+    NeedsClient,
 }
 
 #[derive(Debug, Clone)]
@@ -74,6 +76,9 @@ impl DriveState {
         if self.phase == Phase::Connecting {
             return "Approve the sign-in, then paste the address it sends you back to.".to_string();
         }
+        if self.phase == Phase::NeedsClient {
+            return "Add your own Google OAuth client above to connect Drive.".to_string();
+        }
         if !settings.enabled {
             return "Off. Tick the box to back up nightly.".to_string();
         }
@@ -94,6 +99,7 @@ impl DriveState {
             Phase::NeedsReauth => {
                 "Google refused the stored token. Press Connect to sign in again.".to_string()
             }
+            Phase::NeedsClient => "Add your own Google OAuth client above to connect Drive.".to_string(),
             Phase::Failed => {
                 if self.message.is_empty() {
                     "The last backup failed and will be retried.".to_string()
@@ -109,6 +115,7 @@ impl DriveState {
     /// `NeedsReauth` stops attempting, because a dead credential is not something the next wave
     /// fixes and hammering it every minute is how an account gets flagged.
     pub fn may_attempt(&self) -> bool {
+        // Only these may attempt a run. A missing client is not something a retry fixes.
         matches!(self.phase, Phase::Connected | Phase::Failed)
     }
 }
