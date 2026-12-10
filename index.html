@@ -4131,6 +4131,7 @@
             countdownSec = POLL_INTERVAL_SEC;
             fetchStatus(false);
           }
+          tickPauseChips();
           updateTimingUI();
         }, 1000);
       }
@@ -4772,11 +4773,27 @@
                         aria-expanded="${pauseMenuFor === nodeId}">${glyph}</button>`;
       }
 
-      /// How long is left, in the shortest honest phrasing.
+      /// How long is left, to the second. Rounding to minutes made a pause look frozen: the chip
+      /// sat on "14m" for a minute and then jumped, which reads as a timer that is not running.
       function pauseText(until) {
         if (until === -1) return 'Paused, indefinitely';
-        const mins = Math.max(1, Math.round((until * 1000 - Date.now()) / 60000));
-        return mins >= 60 ? 'Paused, ' + Math.round(mins / 60) + 'h left' : 'Paused, ' + mins + 'm left';
+        const left = Math.max(0, Math.floor((until * 1000 - Date.now()) / 1000));
+        const pad = (n) => String(n).padStart(2, '0');
+        const h = Math.floor(left / 3600);
+        const m = Math.floor((left % 3600) / 60);
+        const s = left % 60;
+        return h ? `Paused, ${h}:${pad(m)}:${pad(s)}` : `Paused, ${m}:${pad(s)}`;
+      }
+
+      /// Repaint only the paused chips. Re-rendering the cards every second would tear down a popover
+      /// the operator has open, so the ticker touches text and nothing else.
+      function tickPauseChips() {
+        document.querySelectorAll('.pause-chip.paused').forEach((b) => {
+          const until = pausedUntil.get(b.dataset.pauseNode);
+          if (until === undefined) return;
+          const next = '\u23F8 ' + pauseText(until);
+          if (b.textContent !== next) b.textContent = next;
+        });
       }
 
       async function setPause(minutes, nodeId) {
