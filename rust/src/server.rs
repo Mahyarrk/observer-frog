@@ -1681,6 +1681,16 @@ fn route(
                 "disk_alert_pct": cfg.disk_alert_pct,
                 "disk_clear_pct": cfg.disk_clear_pct,
                 "cert_alert": cfg.cert_alert,
+                // The quiet windows, so the dashboard can list them. They are a config-file feature by
+                // design (a weekly schedule is easier to read as text than through a form), but an
+                // operator who cannot see them has no way to know why the phone is silent.
+                "quiet": cfg.quiet.iter().map(|q| json!({
+                    "start": format!("{:02}:{:02}", q.start / 60, q.start % 60),
+                    "end": format!("{:02}:{:02}", q.end / 60, q.end % 60),
+                    "days": q.days,
+                    "id": q.id,
+                    "label": q.label,
+                })).collect::<Vec<_>>(),
                 "node_id": cfg.node_id,
                 "config_path": crate::settings::target(&cfg).display().to_string(),
                 "db_path": cfg.db_path.display().to_string(),
