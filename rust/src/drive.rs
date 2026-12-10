@@ -49,15 +49,19 @@ impl Default for DriveSettings {
 }
 
 impl DriveSettings {
-    /// The OAuth client to use: the operator's own when they supplied one, else the shared fallback.
+    /// The operator's own OAuth client, or nothing.
     ///
-    /// The fallback is not a nicety. A token minted against the shared client can only be refreshed by
-    /// it, so dropping it would break every install that already connected — including this one.
-    pub fn credentials(&self) -> (String, String) {
-        if !self.client_id.trim().is_empty() && !self.client_secret.trim().is_empty() {
-            (self.client_id.trim().to_string(), self.client_secret.trim().to_string())
+    /// There is no fallback any more. This program used to borrow rclone's published client, which
+    /// made the consent screen say rclone and left the whole feature at the mercy of someone else's
+    /// rate limits — and then their retirement of it. A Drive connection now requires a client the
+    /// operator owns, and until they supply one the button does not pretend to work.
+    pub fn credentials(&self) -> Option<(String, String)> {
+        let id = self.client_id.trim();
+        let secret = self.client_secret.trim();
+        if id.is_empty() || secret.is_empty() {
+            None
         } else {
-            rclone_gdrive_rust::Auth::shared_credentials()
+            Some((id.to_string(), secret.to_string()))
         }
     }
 

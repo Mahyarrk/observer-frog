@@ -2390,6 +2390,7 @@ fn route(
                     crate::drive_state::Phase::Connected => "connected",
                     crate::drive_state::Phase::NeedsReauth => "needs_reauth",
                     crate::drive_state::Phase::Failed => "failed",
+                    crate::drive_state::Phase::NeedsClient => "needs_client",
                 },
                 // The URL is echoed while connecting so a browser that did not open can be opened by
                 // hand; it is the same link the terminal flow prints.
@@ -2418,8 +2419,15 @@ fn route(
             let settings_now = crate::config::load(Some(&crate::settings::target(&app.cfg)))
                 .map(|c| c.drive)
                 .unwrap_or_else(|_| app.cfg.drive.clone());
-            let (cid, secret) = settings_now.credentials();
-            let auth = rclone_gdrive_rust::Auth::new(cid, secret);
+            // No client, no sign-in. Connecting with something we do not own is how the consent
+            // screen ended up carrying another project's name.
+            let Some((cid, secret)) = settings_now.credentials() else {
+                return (409, json_ct, json_bytes(&json!({
+                    "ok": false,
+                    "error": "add your own Google OAuth client first: a client id and secret from a Google Cloud project"
+                })), false);
+            };
+            let auth = rclone_gdrive_rust::Auth::new(cid.clone(), secret.clone());
             let pending = match auth.begin() {
                 Ok(p) => p,
                 Err(e) => {
@@ -2441,6 +2449,7 @@ fn route(
             drop(st);
 
             let drive = Arc::clone(&app.drive);
+            let (client_id_for_thread, secret_for_thread) = (cid, secret);
             let state_dir = app
                 .cfg
                 .db_path
@@ -2458,7 +2467,8 @@ fn route(
                     };
                     // The browser on *this* machine can still complete the flow by itself; the
                     // paste-back route is for every other device.
-                    let auth = rclone_gdrive_rust::Auth::shared();
+                    // The client that was validated above; the flow cannot be finished without one.
+                    let auth = rclone_gdrive_rust::Auth::new(client_id_for_thread, secret_for_thread);
                     match auth.finish(pending) {
                         Ok(token) => {
                             let store = rclone_gdrive_rust::TokenStore::new(
@@ -2511,7 +2521,11 @@ fn route(
             let settings_now = crate::config::load(Some(&crate::settings::target(&app.cfg)))
                 .map(|c| c.drive)
                 .unwrap_or_else(|_| app.cfg.drive.clone());
-            let (cid, secret) = settings_now.credentials();
+            let Some((cid, secret)) = settings_now.credentials() else {
+                return (409, json_ct, json_bytes(&json!({
+                    "ok": false, "error": "no OAuth client is configured"
+                })), false);
+            };
             let auth = rclone_gdrive_rust::Auth::new(cid, secret);
             match auth.exchange_pasted(&input, &request) {
                 Ok(token) => {
