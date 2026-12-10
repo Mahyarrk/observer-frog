@@ -98,6 +98,94 @@ fn remove_key(text: &str, key: &str) -> String {
     s
 }
 
+/// Day names in the order `Quiet::days` indexes them: 0 is Sunday.
+const DAY_KEYS: [&str; 7] = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"];
+
+/// Set one key inside `[backup.drive]`, creating the table if it is absent.
+///
+/// Same surgical approach as `set_drive_enabled`: the operator's comments and unrelated keys survive,
+/// which a TOML round-trip would not preserve.
+fn set_drive_key(text: &str, key: &str, value: &str) -> String {
+    let mut lines: Vec<String> = text.lines().map(|l| l.to_string()).collect();
+    let header = lines.iter().position(|l| l.trim() == "[backup.drive]");
+
+    match header {
+        Some(i) => {
+            let mut end = lines.len();
+            for j in i + 1..lines.len() {
+                if lines[j].trim_start().starts_with('[') {
+                    end = j;
+                    break;
+                }
+            }
+            let existing = (i + 1..end).find(|&j| {
+                lines[j].split('=').next().map(str::trim) == Some(key)
+            });
+            let rendered = if value.is_empty() {
+                None
+            } else {
+                Some(format!("{key} = \"{value}\""))
+            };
+            match (existing, rendered) {
+                (Some(j), Some(line)) => lines[j] = line,
+                (Some(j), None) => {
+                    lines.remove(j);
+                }
+                (None, Some(line)) => lines.insert(i + 1, line),
+                (None, None) => {}
+            }
+        }
+        None => {
+            if value.is_empty() {
+                return text.to_string();
+            }
+            lines.push(String::new());
+            lines.push("[backup.drive]".to_string());
+            lines.push(format!("{key} = \"{value}\""));
+        }
+    }
+
+    let mut s = lines.join("\n");
+    if text.ends_with('\n') {
+        s.push('\n');
+    }
+    s
+}
+
+/// Replace every `[[quiet]]` block with the given ones, leaving the rest of the file untouched.
+///
+/// A block runs from its `[[quiet]]` header to the next header of any kind. Removing all of them first
+/// and appending the new set is what makes "delete a window" work; editing them in place would leave
+/// orphans when the operator goes from three windows to one.
+fn replace_quiet_blocks(text: &str, blocks: &[String]) -> String {
+    let mut kept: Vec<String> = Vec::new();
+    let mut skipping = false;
+    for line in text.lines() {
+        let t = line.trim_start();
+        let is_header = t.starts_with('[');
+        if is_header {
+            skipping = t == "[[quiet]]";
+        }
+        if skipping {
+            continue;
+        }
+        kept.push(line.to_string());
+    }
+
+    // Drop trailing blank lines left behind, so repeated saves do not accumulate them.
+    while kept.last().map(|l| l.trim().is_empty()).unwrap_or(false) {
+        kept.pop();
+    }
+
+    let mut out = kept.join("\n");
+    if !blocks.is_empty() {
+        out.push_str("\n\n");
+        out.push_str(&blocks.join("\n"));
+    }
+    out.push('\n');
+    out
+}
+
 /// Set `[backup.drive] enabled`, creating the tables if they are absent.
 ///
 /// Nested, so `set_top_level` cannot help. Written as its own small editor rather than a TOML
@@ -591,6 +679,58 @@ pub fn apply(path: &Path, changes: &serde_json::Value) -> Result<Vec<String>, St
     }
     // `[backup.drive] enabled` is a nested key, so it is written into the table rather than at the
     // top level. Turning it on never starts an upload by itself; the nightly rule still has to fire.
+    // The operator's own OAuth client. Written into `[backup.drive]` beside `enabled`, because that
+    // is where the reader already looks for it.
+    for (key, field) in [("drive_client_id", "client_id"), ("drive_client_secret", "client_secret")] {
+        if let Some(v) = changes.get(key).and_then(|x| x.as_str()) {
+            let before = text.clone();
+            text = set_drive_key(&text, field, v.trim());
+            if text != before {
+                note(&mut changed, key);
+            }
+        }
+    }
+
+    // Quiet hours: the whole set at once, because a schedule is a list and merging a list by key is
+    // how two windows silently become one.
+    if let Some(v) = changes.get("quiet").and_then(|x| x.as_array()) {
+        let before = text.clone();
+        let mut blocks = Vec::new();
+        for w in v {
+            let start = w.get("start").and_then(|x| x.as_str()).unwrap_or("").trim();
+            let end = w.get("end").and_then(|x| x.as_str()).unwrap_or("").trim();
+            // Refuse rather than write something the reader would reject at boot.
+            crate::quiet::parse_time(start).map_err(|e| format!("quiet start: {e}"))?;
+            crate::quiet::parse_time(end).map_err(|e| format!("quiet end: {e}"))?;
+            if start == end {
+                return Err("a quiet window cannot start and end at the same time".into());
+            }
+            let mut block = format!("[[quiet]]\nstart = \"{start}\"\nend = \"{end}\"\n");
+            if let Some(ids) = w.get("id").and_then(|x| x.as_str()).filter(|s| !s.trim().is_empty()) {
+                block.push_str(&format!("id = \"{}\"\n", ids.trim()));
+            }
+            if let Some(label) = w.get("label").and_then(|x| x.as_str()).filter(|s| !s.trim().is_empty()) {
+                block.push_str(&format!("label = \"{}\"\n", label.trim()));
+            }
+            if let Some(days) = w.get("days").and_then(|x| x.as_array()) {
+                let names: Vec<String> = days
+                    .iter()
+                    .filter_map(|d| d.as_u64().map(|n| n as usize))
+                    .filter(|n| *n < 7)
+                    .map(|n| format!("\"{}\"", DAY_KEYS[n]))
+                    .collect();
+                if !names.is_empty() {
+                    block.push_str(&format!("days = [{}]\n", names.join(", ")));
+                }
+            }
+            blocks.push(block);
+        }
+        text = replace_quiet_blocks(&text, &blocks);
+        if text != before {
+            note(&mut changed, "quiet");
+        }
+    }
+
     if let Some(v) = changes.get("drive_enabled").and_then(|x| x.as_bool()) {
         let before = text.clone();
         text = set_drive_enabled(&text, v);

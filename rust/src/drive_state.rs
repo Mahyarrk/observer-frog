@@ -118,7 +118,7 @@ mod tests {
     use super::*;
 
     fn on() -> DriveSettings {
-        DriveSettings { enabled: true, folder: "ObserverFrog".into(), keep: 7, hour: 3 }
+        DriveSettings { enabled: true, ..Default::default() }
     }
 
     #[test]

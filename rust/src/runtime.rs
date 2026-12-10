@@ -235,6 +235,8 @@ pub fn run(cfg: Config, config_path: Option<PathBuf>, tls: Option<(PathBuf, Path
                         *app.last_wave_error.lock().unwrap() = None;
                         app.set_snapshot(rows.clone(), ts);
                         if let Some(n) = app.notifier.lock().unwrap().as_mut() {
+                            // Fresh windows every wave, so a schedule saved in the UI applies at once.
+                            n.set_quiet(cfg_now.quiet.clone());
                             if !changes.is_empty() {
                                 n.submit(&changes);
                             }

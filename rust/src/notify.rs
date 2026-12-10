@@ -972,6 +972,16 @@ impl Notifier {
         me
     }
 
+    /// Replace the quiet windows, so a saved schedule takes effect without a restart.
+    ///
+    /// The windows used to be captured once at boot, which made "save" a button that did nothing until
+    /// the service was restarted — indistinguishable from a broken button.
+    pub fn set_quiet(&mut self, windows: Vec<crate::quiet::Quiet>) {
+        if self.quiet != windows {
+            self.quiet = windows;
+        }
+    }
+
     /// Give this notifier the quiet windows the config declared.
     ///
     /// Separate from construction because the notifier is built before the config is fully read, and
