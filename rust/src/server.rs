@@ -2380,6 +2380,10 @@ fn route(
                 "folder": settings.folder,
                 "keep": settings.keep,
                 "hour": settings.hour,
+                // The id is public and prefilled into the field; the secret is never echoed, only
+                // whether one is set, so a page cannot read a credential back out.
+                "client_id": settings.client_id,
+                "own_client": settings.uses_own_client(),
                 "phase": match state.phase {
                     crate::drive_state::Phase::Disconnected => "disconnected",
                     crate::drive_state::Phase::Connecting => "connecting",
@@ -2409,7 +2413,13 @@ fn route(
             // Build the request here so the URL can be shown before the wait starts, and so the
             // verifier is available to the paste-back route when this device cannot receive the
             // redirect. Google only accepts a loopback redirect, so a phone never can.
-            let auth = rclone_gdrive_rust::Auth::shared();
+            // The operator's own client when they supplied one, so the consent screen carries this
+            // application's name instead of the shared client's.
+            let settings_now = crate::config::load(Some(&crate::settings::target(&app.cfg)))
+                .map(|c| c.drive)
+                .unwrap_or_else(|_| app.cfg.drive.clone());
+            let (cid, secret) = settings_now.credentials();
+            let auth = rclone_gdrive_rust::Auth::new(cid, secret);
             let pending = match auth.begin() {
                 Ok(p) => p,
                 Err(e) => {
@@ -2498,7 +2508,11 @@ fn route(
                 .parent()
                 .map(|p| p.to_path_buf())
                 .unwrap_or_else(|| std::path::PathBuf::from("."));
-            let auth = rclone_gdrive_rust::Auth::shared();
+            let settings_now = crate::config::load(Some(&crate::settings::target(&app.cfg)))
+                .map(|c| c.drive)
+                .unwrap_or_else(|_| app.cfg.drive.clone());
+            let (cid, secret) = settings_now.credentials();
+            let auth = rclone_gdrive_rust::Auth::new(cid, secret);
             match auth.exchange_pasted(&input, &request) {
                 Ok(token) => {
                     let store = rclone_gdrive_rust::TokenStore::new(

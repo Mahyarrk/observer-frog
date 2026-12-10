@@ -54,7 +54,10 @@ pub fn run_once(
         Err(_) => return Ok(DriveOutcome::NeedsReauth),
     };
 
-    let mut client = Client::from_env(token).map_err(|e| e.to_string())?;
+    // The client the token was minted with. Falling back to `from_env` here would quietly ignore the
+    // operator's own client and try to refresh against the shared one, which never succeeds.
+    let (cid, secret) = settings.credentials();
+    let mut client = Client::new(token, cid, secret);
 
     // Any step may refresh the access token, and the refreshed value is worth keeping even if the
     // step after it fails. Discarding it made the next run refresh again from the same stale token,

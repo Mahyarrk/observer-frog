@@ -2664,10 +2664,26 @@
           <div class="settings-card">
             <h2 class="settings-title">Quiet hours</h2>
             <p class="settings-hint">
-              Windows that silence alerts and keep probing, so the uptime chart still tells the truth
-              about the hours it was quiet. Times are this machine's local clock.
+              Silence alerts on a schedule and keep probing, so the uptime chart still tells the truth
+              about the hours it was quiet. Times are this machine's local clock. A window may cross
+              midnight.
             </p>
             <div id="quiet-list"></div>
+            <div style="display:flex;align-items:flex-end;gap:.7em;flex-wrap:wrap;margin:.8em 0 .4em">
+              <div>
+                <label class="settings-hint" for="quiet-start">From</label><br />
+                <input class="auth-input" id="quiet-start" type="time" value="02:00" style="width:8em" />
+              </div>
+              <div>
+                <label class="settings-hint" for="quiet-end">To</label><br />
+                <input class="auth-input" id="quiet-end" type="time" value="04:00" style="width:8em" />
+              </div>
+            </div>
+            <div id="quiet-days" style="display:flex;gap:.4em;flex-wrap:wrap;margin:.5em 0"></div>
+            <div style="display:flex;gap:.5em;flex-wrap:wrap">
+              <button class="settings-btn" type="button" id="quiet-add">Add window</button>
+              <button class="settings-btn" type="button" id="quiet-clear">Remove all</button>
+            </div>
             <p class="settings-hint" id="quiet-hint"></p>
           </div>
 
@@ -2738,6 +2754,26 @@
               <button class="settings-btn" type="button" id="drive-disconnect" hidden>Disconnect</button>
             </div>
             <p class="settings-hint" id="drive-note"></p>
+
+            <details style="margin:.4rem 0 .8rem">
+              <summary style="cursor:pointer;color:var(--accent)">OAuth client</summary>
+              <p class="settings-hint">
+                Google needs an application to own the sign-in. Leave these empty to use the shared
+                client this program ships, which shows rclone's name on the consent screen. Paste your
+                own from a Google Cloud project and the screen carries that name instead. Changing it
+                means connecting again: a token only refreshes against the client that issued it.
+              </p>
+              <label class="settings-hint" for="drive-client-id">Client id</label>
+              <input class="auth-input" id="drive-client-id" type="text" autocomplete="off"
+                     spellcheck="false" placeholder="…apps.googleusercontent.com" style="width:100%" />
+              <label class="settings-hint" for="drive-client-secret" style="margin-top:.5em">Client secret</label>
+              <input class="auth-input" id="drive-client-secret" type="password" autocomplete="off"
+                     placeholder="only if you have one" style="width:100%" />
+              <div style="display:flex;gap:.5em;margin-top:.6em">
+                <button class="settings-btn" type="button" id="drive-client-save">Save client</button>
+              </div>
+              <p class="settings-hint" id="drive-client-note"></p>
+            </details>
             <div id="drive-connect-box" hidden>
               <p class="settings-hint">
                 Approve it in the browser that opens, or open this link on whatever device you are
@@ -4186,15 +4222,41 @@
       let settingsDirty = false;
       function markSettingsDirty() { settingsDirty = true; }
 
+      let currentConfigPath = '';
+
       /// Fill the quiet-hours card from the settings payload the page already fetches.
       async function loadQuiet() {
         try {
           const d = await api('/api/settings');
-          if (d) renderQuiet(d.quiet, d.config_path);
+          if (!d) return;
+          currentConfigPath = d.config_path || '';
+          quietWindows = Array.isArray(d.quiet) ? d.quiet : [];
+          renderQuiet(quietWindows, currentConfigPath);
+          renderDayToggles();
         } catch (_) {
           // The rest of the page reports a dead connection; this card does not need to repeat it.
         }
       }
+
+      document.getElementById('quiet-add')?.addEventListener('click', () => {
+        const start = (document.getElementById('quiet-start') || {}).value || '';
+        const end = (document.getElementById('quiet-end') || {}).value || '';
+        const note = document.getElementById('quiet-hint');
+        if (!start || !end) {
+          if (note) note.textContent = 'Pick both times.';
+          return;
+        }
+        if (start === end) {
+          if (note) note.textContent = 'A window cannot start and end at the same time.';
+          return;
+        }
+        // No days selected means every day, which the reader already treats as the default; saying it
+        // explicitly here keeps the file honest when someone reads it later.
+        const win = { start, end, days: quietDays.length === 7 ? [] : quietDays.slice() };
+        saveQuiet(quietWindows.concat([win]));
+      });
+
+      document.getElementById('quiet-clear')?.addEventListener('click', () => saveQuiet([]));
 
       async function loadSettings() {
         let d;
@@ -4445,6 +4507,56 @@
       // what is configured, so an operator who forgot a window can see why the phone is silent.
       const DAY_NAMES = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 
+      // The editor's working copy, so adding a window does not need a round trip before the list
+      // shows it. `quietDays` is what the seven buttons set.
+      let quietWindows = [];
+      let quietDays = [0, 1, 2, 3, 4, 5, 6];
+
+      /// Seven styled day toggles, like a phone alarm. Every day is on to begin with, because a
+      /// schedule for "every day" is the common case and unticking six boxes is not.
+      function renderDayToggles() {
+        const box = document.getElementById('quiet-days');
+        if (!box) return;
+        box.innerHTML = DAY_NAMES.map((d, i) => {
+          const on = quietDays.includes(i);
+          return '<button type="button" class="day-toggle' + (on ? ' on' : '') +
+            '" data-day="' + i + '" aria-pressed="' + on + '" style="min-width:3.1em;padding:.35em .5em;' +
+            'border-radius:99px;border:1px solid ' + (on ? 'var(--accent)' : 'var(--border-subtle)') + ';' +
+            'background:' + (on ? 'color-mix(in srgb, var(--accent) 22%, transparent)' : 'transparent') + ';' +
+            'color:' + (on ? 'var(--accent)' : 'var(--text-secondary)') + ';font:inherit;font-size:.8rem;' +
+            'cursor:pointer">' + d + '</button>';
+        }).join('');
+        box.querySelectorAll('.day-toggle').forEach((b) => {
+          b.addEventListener('click', () => {
+            const i = Number(b.dataset.day);
+            quietDays = quietDays.includes(i) ? quietDays.filter((x) => x !== i) : quietDays.concat(i).sort();
+            renderDayToggles();
+          });
+        });
+      }
+
+      /// Save the whole set at once: a schedule is a list, and merging lists by key is how two
+      /// windows quietly become one.
+      async function saveQuiet(windows) {
+        const note = document.getElementById('quiet-hint');
+        try {
+          const r = await api('/api/settings', { method: 'POST', body: { quiet: windows } });
+          if (r && r.ok === false) {
+            if (note) note.textContent = r.error || 'that did not save';
+            return;
+          }
+          quietWindows = windows;
+          renderQuiet(quietWindows, currentConfigPath);
+          if (note) {
+            note.textContent = windows.length
+              ? 'Saved. It applies within a few seconds.'
+              : 'Saved. Alerts arrive at any hour again.';
+          }
+        } catch (_) {
+          if (note) note.textContent = 'that did not save';
+        }
+      }
+
       function renderQuiet(windows, path) {
         const list = document.getElementById('quiet-list');
         const hint = document.getElementById('quiet-hint');
@@ -4466,8 +4578,7 @@
         if (hint) {
           // A window is read once at boot and held by the notifier, so editing the file alone does not
           // change behaviour. Saying that here is cheaper than an operator concluding it is broken.
-          hint.textContent = 'Set in ' + (path || 'the config file') +
-            ' as a [[quiet]] block, then restart the service for it to take effect.';
+          hint.textContent = '';
         }
       }
 
@@ -4487,6 +4598,9 @@
 
         const box = document.getElementById('drive-enabled');
         if (box) box.checked = !!d.enabled;
+        const cidEl = document.getElementById('drive-client-id');
+        // The id is public; the secret is never echoed back, only whether one is set.
+        if (cidEl && document.activeElement !== cidEl) cidEl.value = d.client_id || '';
         const folder = document.getElementById('drive-folder');
         if (folder) folder.textContent = d.folder || 'ObserverFrog';
 
@@ -4537,6 +4651,32 @@
         }
         loadDrive();
       }
+
+      document.getElementById('drive-client-save')?.addEventListener('click', async () => {
+        const id = (document.getElementById('drive-client-id') || {}).value || '';
+        const secret = (document.getElementById('drive-client-secret') || {}).value || '';
+        const note = document.getElementById('drive-client-note');
+        if (!id.trim() && secret.trim()) {
+          if (note) note.textContent = 'A secret on its own is not enough: paste the client id too.';
+          return;
+        }
+        try {
+          const r = await api('/api/settings', {
+            method: 'POST',
+            body: { drive_client_id: id.trim(), drive_client_secret: secret.trim() },
+          });
+          if (note) {
+            note.textContent = (r && r.ok === false)
+              ? (r.error || 'that did not save')
+              : (id.trim()
+                  ? 'Saved. Press Connect to authorize against your own client.'
+                  : 'Saved. The shared client will be used.');
+          }
+        } catch (_) {
+          if (note) note.textContent = 'that did not save';
+        }
+        loadDrive();
+      });
 
       document.getElementById('drive-connect')?.addEventListener('click', () => driveAction('/api/backup/drive/connect'));
 

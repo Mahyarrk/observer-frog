@@ -25,15 +25,47 @@ pub struct DriveSettings {
     pub keep: usize,
     /// The hour after which a nightly run may start, local time.
     pub hour: u32,
+    /// The operator's own OAuth client, when they supply one.
+    ///
+    /// Empty means "use the shared client this crate ships", which is what a token already minted
+    /// against it needs in order to refresh. Supplying these switches both the consent screen and the
+    /// refresh to the operator's own project — and an existing token must then be re-minted, because a
+    /// refresh token only works with the client that issued it.
+    pub client_id: String,
+    pub client_secret: String,
 }
 
 impl Default for DriveSettings {
     fn default() -> Self {
-        Self { enabled: false, folder: "ObserverFrog".into(), keep: 7, hour: 3 }
+        Self {
+            enabled: false,
+            folder: "ObserverFrog".into(),
+            keep: 7,
+            hour: 3,
+            client_id: String::new(),
+            client_secret: String::new(),
+        }
     }
 }
 
 impl DriveSettings {
+    /// The OAuth client to use: the operator's own when they supplied one, else the shared fallback.
+    ///
+    /// The fallback is not a nicety. A token minted against the shared client can only be refreshed by
+    /// it, so dropping it would break every install that already connected — including this one.
+    pub fn credentials(&self) -> (String, String) {
+        if !self.client_id.trim().is_empty() && !self.client_secret.trim().is_empty() {
+            (self.client_id.trim().to_string(), self.client_secret.trim().to_string())
+        } else {
+            rclone_gdrive_rust::Auth::shared_credentials()
+        }
+    }
+
+    /// Whether the operator supplied their own client, for the UI to say which one is in use.
+    pub fn uses_own_client(&self) -> bool {
+        !self.client_id.trim().is_empty() && !self.client_secret.trim().is_empty()
+    }
+
     /// Read `[backup.drive]`. Absent means off, which is what every existing install gets.
     pub fn from_table(t: Option<&toml::Table>) -> Result<Self, crate::config::ConfigError> {
         let Some(t) = t else { return Ok(Self::default()) };
@@ -61,7 +93,15 @@ impl DriveSettings {
                 "[backup.drive] hour must be 0 to 23, got {hour}"
             )));
         }
-        Ok(Self { enabled, folder, keep, hour: hour as u32 })
+        let cred = |k: &str| t.get(k).and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+        Ok(Self {
+            enabled,
+            folder,
+            keep,
+            hour: hour as u32,
+            client_id: cred("client_id"),
+            client_secret: cred("client_secret"),
+        })
     }
 }
 
@@ -164,7 +204,7 @@ mod tests {
     use super::*;
 
     fn on() -> DriveSettings {
-        DriveSettings { enabled: true, folder: "ObserverFrog".into(), keep: 7, hour: 3 }
+        DriveSettings { enabled: true, ..Default::default() }
     }
 
     #[test]
