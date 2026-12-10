@@ -1198,9 +1198,9 @@ Shipped so far:
 | 0.8.3 | Every machine has its own node id and report token; plain HTTP keeps answering when a certificate is loaded; a head gets a report port by default; a port override can pick TLS; a manual refresh reads the file rather than the boot copy; a config write that does not move its mtime still reloads; two dependency advisories closed |
 | 0.8.4 | Disk and certificate alerts, both off until asked for; a disk needs two marks so it cannot flap at the line; a certificate speaks at 21 days and again at 7 |
 | 0.8.5 | `observer-frog doctor` names what is wrong without changing it; `verify` proves a backup before the day it is needed; a service can carry its own poll interval |
-| 0.8.6 | Quiet hours on a schedule, silence without stopping the probes; the pause control moves onto the machine's own card; a nightly copy of this install's archive in Google Drive |
+| 0.8.6 | Quiet hours on a schedule, silence without stopping the probes; the pause control moves onto the machine's own card and counts down to the second; a nightly copy of this install's archive in Google Drive, under the operator's own OAuth client |
 
-**0.8.3 is the current release.** 281 tests, one source tree, three platforms, three published binaries.
+**0.8.6 is the current release.** 335 tests, one source tree, three platforms, three published binaries.
 
 Two dependency advisories were closed here and the details are worth keeping: `libsqlite3-sys` through
 `rusqlite` (CVE-2026-119375) and `crypto-bigint` through `p256` (RUSTSEC-2026-0387, timing
@@ -1242,8 +1242,13 @@ card amber at three weeks since 0.7.5.
 
 ### What 0.8.6 added
 
-**Quiet hours.** `[[quiet]]` windows in the config, evaluated every wave, silencing alerts and never
-the probes. The distinction matters: `state::apply_wave` does not consult them, so samples keep
+**Quiet hours.** `[[quiet]]` windows, edited with two time fields and seven day toggles at the bottom
+of the Notifications tab — the shape of a phone alarm, because that is the mental model an operator
+already has. The whole set is written at once: a schedule is a list, and merging a list by key is how
+two windows quietly become one. A saved schedule takes effect without a restart, because the notifier
+is handed the fresh windows on the next wave.
+
+They are evaluated every wave, silencing alerts and never the probes. The distinction matters: `state::apply_wave` does not consult them, so samples keep
 landing through a window. A schedule that stopped polling would make the uptime chart lie about the
 hours it was quiet, which is the one thing a monitor must not do.
 
@@ -1259,8 +1264,13 @@ that do not pass through it, which is exactly how the machine-pause defect happe
 
 **The pause control moved.** It was a nine-option labelled dropdown in the header, competing for width
 with the node selector. It is now a glyph on the machine's own card, in the action slot that already
-held a status pill, and while paused the pill itself reads `Paused, 42m left`. A card that silently
+held a status pill, and while paused the pill itself reads `Paused, 41:07`. A card that silently
 loses its status reads as broken monitoring rather than as a deliberate silence.
+
+It counts **to the second**, off the timestamp the server returned rather than a client-side counter,
+so a reload mid-pause shows the truth instead of restarting. Rounding to whole minutes was wrong in a
+way that looked like a freeze: the chip sat on `42m` for sixty seconds at a time. Only the paused
+chips are rewritten each tick — redrawing the card would tear down an open popover every second.
 
 **Google Drive.** A checkbox and a Connect button in the Backup tab. Connect runs the loopback consent
 on its own thread, because it blocks on a browser for up to five minutes and a synchronous route would
@@ -1272,8 +1282,17 @@ configured hour. Keying on the date is what makes a machine asleep at 03:00 catc
 instead of skipping the night. A failed run records nothing, so the next wave retries; a token Google
 refuses stops attempting altogether, because a dead credential is not something a poll fixes.
 
-The upload half is `rclone-gdrive-rust`, a sibling crate. It ships rclone's published OAuth client, so
-an operator needs no Google Cloud project of their own; observer-frog's README carries the credit.
+The upload half is `rclone-gdrive-rust`, a sibling crate with no async runtime and no borrowed
+credentials.
+
+**The operator brings the OAuth client.** Google only grants Drive access to an application with a
+client id, so one has to exist; it must be the operator's. An earlier build shipped rclone's published
+client, which made the consent screen read "rclone" and left the feature at the mercy of another
+project's rate limits — and then their retirement of it. Both halves are now enforced rather than
+merely hidden: `Connect` returns 409 and the nightly checkbox is refused in `settings::apply` while no
+client is configured, because a schedule that cannot run is a promise the interface should not accept.
+The client id is public and is echoed back to fill the field; the secret never is, only whether one is
+set.
 
 ### Deliberately not doing
 
