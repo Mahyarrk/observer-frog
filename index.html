@@ -2661,6 +2661,16 @@
             <div id="notify-routes"></div>
           </div>
 
+          <div class="settings-card">
+            <h2 class="settings-title">Quiet hours</h2>
+            <p class="settings-hint">
+              Windows that silence alerts and keep probing, so the uptime chart still tells the truth
+              about the hours it was quiet. Times are this machine's local clock.
+            </p>
+            <div id="quiet-list"></div>
+            <p class="settings-hint" id="quiet-hint"></p>
+          </div>
+
           <!-- Web push. Present on a tail but inert and explained, like every other route card:
                an operator should see the feature exists and why it is not theirs. -->
           <div class="settings-card" id="push-card">
@@ -4176,6 +4186,16 @@
       let settingsDirty = false;
       function markSettingsDirty() { settingsDirty = true; }
 
+      /// Fill the quiet-hours card from the settings payload the page already fetches.
+      async function loadQuiet() {
+        try {
+          const d = await api('/api/settings');
+          if (d) renderQuiet(d.quiet, d.config_path);
+        } catch (_) {
+          // The rest of the page reports a dead connection; this card does not need to repeat it.
+        }
+      }
+
       async function loadSettings() {
         let d;
         try {
@@ -4417,6 +4437,38 @@
             loadCandidates();
           }
         } catch (e) { if (note) note.textContent = 'add failed: ' + e; }
+      }
+
+      // ---- quiet hours ----
+      // Read-only on purpose: a weekly schedule is clearer as four lines of TOML than as a form, and a
+      // form here would be a second place for the same truth to drift. What the page must do is show
+      // what is configured, so an operator who forgot a window can see why the phone is silent.
+      const DAY_NAMES = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+
+      function renderQuiet(windows, path) {
+        const list = document.getElementById('quiet-list');
+        const hint = document.getElementById('quiet-hint');
+        if (!list) return;
+        if (!windows || windows.length === 0) {
+          list.innerHTML = '<p class="settings-hint">No windows. Alerts arrive at any hour.</p>';
+        } else {
+          list.innerHTML = windows.map((w) => {
+            const days = (!w.days || w.days.length === 0)
+              ? 'every day'
+              : w.days.map((d) => DAY_NAMES[d] || '?').join(', ');
+            const where = w.id ? ('only ' + escapeHtml(w.id)) : 'this machine';
+            const label = w.label ? (' · ' + escapeHtml(w.label)) : '';
+            return '<p class="settings-hint" style="margin:.3rem 0">' +
+              '<strong>' + escapeHtml(w.start) + '–' + escapeHtml(w.end) + '</strong> · ' +
+              days + ' · ' + where + label + '</p>';
+          }).join('');
+        }
+        if (hint) {
+          // A window is read once at boot and held by the notifier, so editing the file alone does not
+          // change behaviour. Saying that here is cheaper than an operator concluding it is broken.
+          hint.textContent = 'Set in ' + (path || 'the config file') +
+            ' as a [[quiet]] block, then restart the service for it to take effect.';
+        }
       }
 
       // ---- google drive backup ----
@@ -5184,7 +5236,11 @@
         if (o.method) init.method = o.method;
         if (o.body !== undefined) {
           init.headers = { 'Content-Type': 'application/json' };
-          init.body = JSON.stringify(o.body);
+          // Already-encoded JSON is passed through. Callers kept handing in `JSON.stringify(...)`,
+          // which this then encoded a second time into a JSON *string* — the server parsed it, found
+          // no keys, and every button that went through here silently did nothing. Accepting both
+          // shapes fixes the four call sites that did it and stops the mistake recurring.
+          init.body = typeof o.body === 'string' ? o.body : JSON.stringify(o.body);
         }
         try {
           // 30 seconds: generous enough for the archive export, short enough that a dead socket is
@@ -6519,6 +6575,7 @@
           if (b.dataset.subtab === 'notify') { buildRoutes(true); loadPush(true); }
           if (b.dataset.subtab === 'proxy') loadProxy(true);
           if (b.dataset.subtab === 'backup') { backupInit(); loadDrive(); }
+          if (b.dataset.subtab === 'notify') loadQuiet();
         });
       });
       try {
