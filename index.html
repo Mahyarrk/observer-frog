@@ -2745,6 +2745,26 @@
               <strong id="drive-folder">ObserverFrog</strong> and pruned to the newest few.
               <strong>Treat it as a password</strong> too.
             </p>
+            <details style="margin:.4rem 0 .8rem">
+              <summary style="cursor:pointer;color:var(--accent)">OAuth client</summary>
+              <p class="settings-hint">
+                Google only lets an application call Drive, so one has to exist and be yours to enter
+                here. Create a project at console.cloud.google.com, enable the Drive API, and make an
+                OAuth client of type <strong>Desktop app</strong>. Its name is what the sign-in screen
+                will show. Changing it means connecting again: a token only refreshes against the
+                client that issued it.
+              </p>
+              <label class="settings-hint" for="drive-client-id">Client id</label>
+              <input class="auth-input" id="drive-client-id" type="text" autocomplete="off"
+                     spellcheck="false" placeholder="…apps.googleusercontent.com" style="width:100%" />
+              <label class="settings-hint" for="drive-client-secret" style="margin-top:.5em">Client secret</label>
+              <input class="auth-input" id="drive-client-secret" type="password" autocomplete="off"
+                     placeholder="the secret that came with it" style="width:100%" />
+              <div style="display:flex;gap:.5em;margin-top:.6em">
+                <button class="settings-btn" type="button" id="drive-client-save">Save client</button>
+              </div>
+              <p class="settings-hint" id="drive-client-note"></p>
+            </details>
             <label class="settings-hint" style="display:flex;align-items:center;gap:.5em;cursor:pointer">
               <input type="checkbox" id="drive-enabled" /> Back up nightly to Google Drive
             </label>
@@ -2755,25 +2775,6 @@
             </div>
             <p class="settings-hint" id="drive-note"></p>
 
-            <details style="margin:.4rem 0 .8rem">
-              <summary style="cursor:pointer;color:var(--accent)">OAuth client</summary>
-              <p class="settings-hint">
-                Google needs an application to own the sign-in. Leave these empty to use the shared
-                client this program ships, which shows rclone's name on the consent screen. Paste your
-                own from a Google Cloud project and the screen carries that name instead. Changing it
-                means connecting again: a token only refreshes against the client that issued it.
-              </p>
-              <label class="settings-hint" for="drive-client-id">Client id</label>
-              <input class="auth-input" id="drive-client-id" type="text" autocomplete="off"
-                     spellcheck="false" placeholder="…apps.googleusercontent.com" style="width:100%" />
-              <label class="settings-hint" for="drive-client-secret" style="margin-top:.5em">Client secret</label>
-              <input class="auth-input" id="drive-client-secret" type="password" autocomplete="off"
-                     placeholder="only if you have one" style="width:100%" />
-              <div style="display:flex;gap:.5em;margin-top:.6em">
-                <button class="settings-btn" type="button" id="drive-client-save">Save client</button>
-              </div>
-              <p class="settings-hint" id="drive-client-note"></p>
-            </details>
             <div id="drive-connect-box" hidden>
               <p class="settings-hint">
                 Approve it in the browser that opens, or open this link on whatever device you are
@@ -4596,8 +4597,16 @@
         }
         if (!d || d.ok === false) return;
 
+        const hasClient = !!d.own_client;
         const box = document.getElementById('drive-enabled');
-        if (box) box.checked = !!d.enabled;
+        if (box) {
+          // A share of the reason the checkbox was usable: it wrote `enabled = true` and left a
+          // nightly job that could only ever fail. Off and inert until there is a client.
+          box.checked = !!d.enabled;
+          box.disabled = !hasClient;
+          box.parentElement.style.opacity = hasClient ? '' : '0.45';
+          box.parentElement.title = hasClient ? '' : 'Add an OAuth client first';
+        }
         const cidEl = document.getElementById('drive-client-id');
         // The id is public; the secret is never echoed back, only whether one is set.
         if (cidEl && document.activeElement !== cidEl) cidEl.value = d.client_id || '';
@@ -4611,8 +4620,6 @@
         const connected = phase === 'connected' || phase === 'failed';
         // Nothing to connect with until the operator supplies a client. Offering a button that can
         // only fail — or worse, that connects as somebody else's application — is not a button.
-        const hasClient = !!d.own_client;
-
         if (connect) {
           connect.hidden = connected;
           connect.disabled = phase === 'connecting' || !hasClient;
@@ -4728,11 +4735,14 @@
 
       // The checkbox writes the config key, so the schedule survives a restart.
       document.getElementById('drive-enabled')?.addEventListener('change', async (e) => {
-        await api('/api/settings', {
+        const note = document.getElementById('drive-note');
+        const r = await api('/api/settings', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ drive_enabled: e.target.checked }),
         });
+        // The server refuses this too; report it here so the box springs back visibly.
+        if (r && r.ok === false && note) note.textContent = r.error || 'that did not save';
         loadDrive();
       });
 

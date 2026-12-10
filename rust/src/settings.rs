@@ -190,6 +190,31 @@ fn replace_quiet_blocks(text: &str, blocks: &[String]) -> String {
 ///
 /// Nested, so `set_top_level` cannot help. Written as its own small editor rather than a TOML
 /// rewrite, because a full serialise would reformat every comment the operator wrote.
+/// Whether `[backup.drive]` holds both halves of an OAuth client.
+fn drive_client_is_set(text: &str) -> bool {
+    let mut inside = false;
+    let (mut id, mut secret) = (false, false);
+    for line in text.lines() {
+        let l = line.trim();
+        if l.starts_with('[') {
+            inside = l == "[backup.drive]";
+            continue;
+        }
+        if !inside || l.starts_with('#') {
+            continue;
+        }
+        if let Some((k, v)) = l.split_once('=') {
+            let v = v.trim().trim_matches('"');
+            match k.trim() {
+                "client_id" => id = !v.is_empty(),
+                "client_secret" => secret = !v.is_empty(),
+                _ => {}
+            }
+        }
+    }
+    id && secret
+}
+
 fn set_drive_enabled(text: &str, on: bool) -> String {
     let want = if on { "true" } else { "false" };
     let mut lines: Vec<String> = text.lines().map(|l| l.to_string()).collect();
@@ -732,6 +757,11 @@ pub fn apply(path: &Path, changes: &serde_json::Value) -> Result<Vec<String>, St
     }
 
     if let Some(v) = changes.get("drive_enabled").and_then(|x| x.as_bool()) {
+        // Refused here, not only in the page: a nightly schedule with no OAuth client is a promise
+        // that cannot be kept, and the checkbox used to keep it anyway.
+        if v && !drive_client_is_set(&text) {
+            return Err("drive_enabled: add an OAuth client id and secret before turning backups on".into());
+        }
         let before = text.clone();
         text = set_drive_enabled(&text, v);
         if text != before {
