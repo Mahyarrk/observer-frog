@@ -1809,9 +1809,13 @@
       padding-top: 0.55rem;
     }
 
-    /* A container row: name, state, then the small controls. Deliberately quiet — these act on real
-       workloads, so they must not read like the primary buttons of the card. */
-    .child-actions { margin-left: auto; display: flex; gap: 0.25rem; flex-wrap: wrap; }
+    /* A container row stacks: name and state, then the image, then the controls. On a phone the old
+       single line pushed the buttons past the card edge, and a long image name made it worse. */
+    .child-head { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; min-width: 0; }
+    .child-name { font-size: 0.82rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+    .child-sub { font-size: 0.66rem; color: var(--text-muted); font-family: var(--font-mono);
+      overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .child-actions { display: flex; gap: 0.25rem; flex-wrap: wrap; }
     .child-act, .child-toggle {
       font-family: var(--font-mono); font-size: 0.68rem; line-height: 1;
       padding: 0.25em 0.45em; border-radius: 6px; cursor: pointer;
@@ -1857,9 +1861,9 @@
 
     .child-row {
       display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 0.6rem;
+      flex-direction: column;
+      align-items: stretch;
+      gap: 0.3rem;
       padding: 0.32rem 0.55rem;
       border-radius: var(--r-sm);
       background: var(--bg-subtle);
@@ -3898,17 +3902,28 @@
                       : `<button type="button" class="child-act" data-cact="start" data-cnode="${escapeHtml(c.name)}">start</button>`)
                   : '';
                 const err = c.error ? `<span class="child-err">${escapeHtml(c.error)}</span>` : '';
+                // Three lines, not one: the name truncates instead of shoving the buttons off the
+                // card, the image sits underneath at a smaller size, and the controls get a row of
+                // their own so nothing is unreachable on a phone.
+                const shown = c.label ? escapeHtml(c.label) : name;
+                const real = c.label ? ` title="${name}"` : '';
+                const image = c.image ? escapeHtml(String(c.image).split('/').pop()) : '';
+                const rename = `<button type="button" class="child-act" data-clabel="${escapeHtml(c.name)}"
+                    title="Give this container a name of your own">rename</button>`;
                 return `
                   <div class="child-row">
-                    <span class="child-name">${name}</span>
-                    <span class="child-status child-${cst}">${cst === 'up' ? '●' : '○'} ${escapeHtml(c.detail || cst)}</span>
-                    <span class="child-actions">${verbs}${pin}${exit}</span>
+                    <div class="child-head">
+                      <span class="child-name"${real}>${shown}</span>
+                      <span class="child-status child-${cst}">${cst === 'up' ? '●' : '○'} ${escapeHtml(c.state || cst)}</span>
+                    </div>
+                    ${image ? `<div class="child-sub">${image}</div>` : ''}
+                    <div class="child-actions">${verbs}${pin}${exit}${rename}</div>
                     ${err}
                   </div>
                 `;
               }).join('');
               childrenHtml = `
-                <details class="card-children">
+                <details class="card-children" data-copen="${escapeHtml(svc.id)}"${openChildren.has(svc.id) ? ' open' : ''}>
                   <summary>
                     <span class="caret">
                       <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"></polyline></svg>
@@ -5812,6 +5827,17 @@
 
       // ---- Backup tab -----------------------------------------------------------------------
       // ---- containers -------------------------------------------------------------------------
+      // Which cards the operator has opened. The dashboard rebuilds every card on every poll, so a
+      // <details> that is not remembered here closes itself every 30 seconds — which is exactly what
+      // it did before.
+      const openChildren = new Set();
+      document.addEventListener('toggle', (e) => {
+        const d = e.target;
+        if (!d || !d.classList || !d.classList.contains('card-children')) return;
+        const id = d.dataset.copen;
+        if (!id) return;
+        if (d.open) openChildren.add(id); else openChildren.delete(id);
+      }, true);
       // Pinning is permission to act, not a change in alerting. Every container in the dropdown
       // alerts; only a pinned one grows buttons.
       function containerRow(c) {
@@ -5866,6 +5892,17 @@
       }
 
       document.addEventListener('click', async (e) => {
+        const ren = e.target.closest('[data-clabel]');
+        if (ren) {
+          e.preventDefault();
+          const real = ren.dataset.clabel;
+          const label = window.prompt(`Name for ${real}\n\nEmpty clears it back to Docker's name.`, '');
+          if (label === null) return;
+          const r = await api('/api/portainer/label', { method: 'POST', body: { container: real, label: label.trim() } });
+          if (r && r.ok === false) window.alert(r.error || 'that did not save');
+          fetchStatus(false);
+          return;
+        }
         const t = e.target.closest('[data-cflag],[data-cact]');
         if (!t) return;
         e.preventDefault();

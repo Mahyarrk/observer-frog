@@ -130,6 +130,9 @@ CREATE TABLE IF NOT EXISTS portainer_container (
     pinned      INTEGER NOT NULL DEFAULT 0,
     may_exit    INTEGER NOT NULL DEFAULT 0,
     last_error  TEXT NOT NULL DEFAULT '',
+    -- What the operator calls it. Docker names are immutable and often ugly (`ghcr.io/...`), so the
+    -- dashboard shows this when it is set and the real name otherwise. Never sent back to Docker.
+    label       TEXT NOT NULL DEFAULT '',
     PRIMARY KEY (node_id, name)
 );
 
@@ -398,6 +401,12 @@ pub fn connect(path: &Path) -> rusqlite::Result<Connection> {
 pub fn init(path: &Path) -> rusqlite::Result<i64> {
     let conn = connect(path)?;
     conn.execute_batch(SCHEMA)?;
+    // Additive columns for databases created before them. SQLite has no `ADD COLUMN IF NOT EXISTS`,
+    // so the duplicate-column error is the expected answer on every start after the first.
+    let _ = conn.execute(
+        "ALTER TABLE portainer_container ADD COLUMN label TEXT NOT NULL DEFAULT ''",
+        [],
+    );
     let current: Option<i64> = conn
         .query_row("SELECT version FROM schema_version LIMIT 1", [], |r| r.get(0))
         .ok();
@@ -929,6 +938,8 @@ pub struct ContainerRow {
     pub pinned: bool,
     pub may_exit: bool,
     pub last_error: String,
+    /// What the operator calls it; empty means Docker's own name.
+    pub label: String,
 }
 
 /// Every container this machine has an opinion about, by name.
@@ -936,7 +947,7 @@ pub fn load_containers(db_path: &Path, node_id: &str) -> std::collections::HashM
     let mut out = std::collections::HashMap::new();
     let Ok(conn) = connect(db_path) else { return out };
     let Ok(mut stmt) = conn.prepare(
-        "SELECT name, last_state, alerted_at, intentional, pinned, may_exit, last_error \
+        "SELECT name, last_state, alerted_at, intentional, pinned, may_exit, last_error, label \
          FROM portainer_container WHERE node_id = ?1",
     ) else {
         return out;
@@ -951,6 +962,7 @@ pub fn load_containers(db_path: &Path, node_id: &str) -> std::collections::HashM
                 pinned: r.get::<_, i64>(4)? != 0,
                 may_exit: r.get::<_, i64>(5)? != 0,
                 last_error: r.get(6)?,
+                label: r.get(7)?,
             },
         ))
     }) else {
@@ -991,6 +1003,17 @@ pub fn set_container_flag(db_path: &Path, node_id: &str, name: &str, flag: &str,
                  ON CONFLICT(node_id, name) DO UPDATE SET {column} = ?3"
             ),
             (node_id, name, i64::from(on)),
+        );
+    }
+}
+
+/// What the operator calls a container. Empty clears it back to Docker's own name.
+pub fn set_container_label(db_path: &Path, node_id: &str, name: &str, label: &str) {
+    if let Ok(conn) = connect(db_path) {
+        let _ = conn.execute(
+            "INSERT INTO portainer_container (node_id, name, label) VALUES (?1, ?2, ?3) \
+             ON CONFLICT(node_id, name) DO UPDATE SET label = excluded.label",
+            (node_id, name, label),
         );
     }
 }

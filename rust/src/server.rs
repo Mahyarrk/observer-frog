@@ -313,7 +313,17 @@ impl App {
             cache.0 = metrics::device_card(&self.cfg.node_id);
             cache.1 = t;
         }
-        cache.0.clone()
+        let mut card = cache.0.clone();
+        // The name on the card is the operator's, not the kernel's. A node renamed to "DebianBox" kept
+        // reading "Mahyar-Linux" on its own card because that is what uname says — the same rule a
+        // remote node's card already followed, applied here. `reported_name` keeps the truth visible.
+        let (name, _, _) = node_meta(&self.cfg.db_path, &self.cfg.node_id);
+        if !name.is_empty() {
+            if let Some(obj) = card.as_object_mut() {
+                obj.insert("name".into(), json!(name));
+            }
+        }
+        card
     }
 
     /// Run one wave on demand. A second concurrent caller gets 409.
@@ -804,6 +814,7 @@ pub const DASHBOARD_ROUTES: &[&str] = &[
     "/api/portainer/flag",
     "/api/portainer/grant",
     "/api/portainer/action",
+    "/api/portainer/label",
     "/api/services/remove",
     "/api/services/rename",
     "/api/telegram",
@@ -1926,6 +1937,18 @@ fn route(
             }
             crate::db::set_container_flag(&app.cfg.db_path, &app.cfg.node_id, container, flag, on);
             (200, json_ct, json_bytes(&json!({"ok": true, "container": container, "flag": flag, "on": on})), false)
+        }
+        ("POST", _) if normalized == "/api/portainer/label" => {
+            let body: Value = serde_json::from_slice(&req.body).unwrap_or(json!({}));
+            let container = body.get("container").and_then(|v| v.as_str()).unwrap_or("");
+            let label = body.get("label").and_then(|v| v.as_str()).unwrap_or("").trim();
+            if container.is_empty() {
+                return (400, json_ct, json_bytes(&json!({"ok": false, "error": "container is required"})), false);
+            }
+            // A display name only. Docker names are immutable and compose owns them, so renaming the
+            // real container would be a change to the operator's stack, not to this dashboard.
+            crate::db::set_container_label(&app.cfg.db_path, &app.cfg.node_id, container, label);
+            (200, json_ct, json_bytes(&json!({"ok": true, "container": container, "label": label})), false)
         }
         ("POST", _) if normalized == "/api/portainer/grant" => {
             let body: Value = serde_json::from_slice(&req.body).unwrap_or(json!({}));
@@ -3737,7 +3760,7 @@ mod tests {
         // writes a credential and the action one stops containers.
         assert_eq!(
             DASHBOARD_ROUTES.len(),
-            51,
+            52,
             "a route was added; classify it deliberately"
         );
 

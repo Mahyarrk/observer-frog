@@ -150,11 +150,13 @@ pub fn wave(
                 "name": c.name,
                 "status": if c.is_running() { "up" } else { "down" },
                 "detail": if c.image.is_empty() { c.state.clone() } else { format!("{} · {}", c.image, c.state) },
+                "image": c.image.clone(),
                 "state": c.state,
                 "pinned": row.map(|r| r.pinned).unwrap_or(false),
                 "may_exit": row.map(|r| r.may_exit).unwrap_or(false),
                 "intentional": row.map(|r| r.intentional).unwrap_or(false),
                 "error": row.map(|r| r.last_error.clone()).unwrap_or_default(),
+                "label": row.map(|r| r.label.clone()).unwrap_or_default(),
             })
         })
         .collect();
