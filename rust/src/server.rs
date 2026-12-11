@@ -2009,6 +2009,9 @@ fn route(
             }
             match crate::portainer::action(&pa.url, &token, &container, &action, crate::portainer::GRACE_SECONDS) {
                 Ok(()) => {
+                    // The listing the card draws from is eight seconds old by design; an action that
+                    // just succeeded must not be undone on screen by a cached answer.
+                    crate::portainer::forget();
                     // Stopping here is a decision, not a fault: it stays quiet until it is started.
                     if action == "stop" {
                         crate::db::set_container_flag(&app.cfg.db_path, &app.cfg.node_id, &container, "intentional", true);
