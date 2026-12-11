@@ -117,6 +117,22 @@ CREATE TABLE IF NOT EXISTS ignored (
     PRIMARY KEY (node_id, service_id)
 );
 
+-- Containers are not services: they are not in the config, they come and go with whatever the
+-- operator runs, and their alerting rule is different (one message per stop, never a 6-hour repeat).
+-- This table is what makes "already alerted", "stopped deliberately" and "may exit" survive a
+-- restart; an in-memory flag would resurrect an alert for something that was silenced on purpose.
+CREATE TABLE IF NOT EXISTS portainer_container (
+    node_id     TEXT NOT NULL,
+    name        TEXT NOT NULL,
+    last_state  TEXT NOT NULL DEFAULT 'unknown',
+    alerted_at  INTEGER NOT NULL DEFAULT 0,
+    intentional INTEGER NOT NULL DEFAULT 0,
+    pinned      INTEGER NOT NULL DEFAULT 0,
+    may_exit    INTEGER NOT NULL DEFAULT 0,
+    last_error  TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY (node_id, name)
+);
+
 -- v3: a tail registers itself, so the head can name it, know how often it reports, and decide
 -- when its silence means trouble. Without this there is nowhere to keep a node's interval.
 CREATE TABLE IF NOT EXISTS push_subscriptions (
@@ -901,6 +917,110 @@ pub fn threshold_stage(db_path: &Path, key: &str) -> Option<i64> {
         .query_row("SELECT value FROM settings WHERE key = ?1", (key,), |r| r.get(0))
         .ok()?;
     v.parse::<i64>().ok()
+}
+
+/// One container's remembered state. Deliberately not a service: containers come and go with
+/// whatever the operator runs, are never in the config, and alert on a different rule.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ContainerRow {
+    pub last_state: String,
+    pub alerted_at: i64,
+    pub intentional: bool,
+    pub pinned: bool,
+    pub may_exit: bool,
+    pub last_error: String,
+}
+
+/// Every container this machine has an opinion about, by name.
+pub fn load_containers(db_path: &Path, node_id: &str) -> std::collections::HashMap<String, ContainerRow> {
+    let mut out = std::collections::HashMap::new();
+    let Ok(conn) = connect(db_path) else { return out };
+    let Ok(mut stmt) = conn.prepare(
+        "SELECT name, last_state, alerted_at, intentional, pinned, may_exit, last_error \
+         FROM portainer_container WHERE node_id = ?1",
+    ) else {
+        return out;
+    };
+    let Ok(rows) = stmt.query_map((node_id,), |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            ContainerRow {
+                last_state: r.get(1)?,
+                alerted_at: r.get(2)?,
+                intentional: r.get::<_, i64>(3)? != 0,
+                pinned: r.get::<_, i64>(4)? != 0,
+                may_exit: r.get::<_, i64>(5)? != 0,
+                last_error: r.get(6)?,
+            },
+        ))
+    }) else {
+        return out;
+    };
+    for row in rows.flatten() {
+        out.insert(row.0, row.1);
+    }
+    out
+}
+
+/// Record what a container is doing now, creating the row the first time it is seen.
+pub fn save_container(db_path: &Path, node_id: &str, name: &str, state: &str, error: &str) {
+    if let Ok(conn) = connect(db_path) {
+        let _ = conn.execute(
+            "INSERT INTO portainer_container (node_id, name, last_state, last_error) \
+             VALUES (?1, ?2, ?3, ?4) \
+             ON CONFLICT(node_id, name) DO UPDATE SET \
+                last_state = excluded.last_state, last_error = excluded.last_error",
+            (node_id, name, state, error),
+        );
+    }
+}
+
+/// `alerted_at`, `intentional`, `pinned` or `may_exit` — never interpolated, always one of four.
+pub fn set_container_flag(db_path: &Path, node_id: &str, name: &str, flag: &str, on: bool) {
+    let column = match flag {
+        "intentional" => "intentional",
+        "pinned" => "pinned",
+        "may_exit" => "may_exit",
+        "alerted_at" => "alerted_at",
+        _ => return,
+    };
+    if let Ok(conn) = connect(db_path) {
+        let _ = conn.execute(
+            &format!(
+                "INSERT INTO portainer_container (node_id, name) VALUES (?1, ?2) \
+                 ON CONFLICT(node_id, name) DO UPDATE SET {column} = ?3"
+            ),
+            (node_id, name, i64::from(on)),
+        );
+    }
+}
+
+/// Stamp the moment of the last alert, so a second transition inside the window stays quiet.
+pub fn set_container_alerted(db_path: &Path, node_id: &str, name: &str, ts: i64) {
+    if let Ok(conn) = connect(db_path) {
+        let _ = conn.execute(
+            "INSERT INTO portainer_container (node_id, name, alerted_at) VALUES (?1, ?2, ?3) \
+             ON CONFLICT(node_id, name) DO UPDATE SET alerted_at = excluded.alerted_at",
+            (node_id, name, ts),
+        );
+    }
+}
+
+/// Drop rows for containers that no longer exist. A removed container must not keep alerting.
+pub fn prune_containers(db_path: &Path, node_id: &str, live: &[String]) -> usize {
+    let Ok(conn) = connect(db_path) else { return 0 };
+    let known = load_containers(db_path, node_id);
+    let mut removed = 0;
+    for name in known.keys() {
+        if !live.iter().any(|l| l == name) {
+            let _ = conn.execute(
+                "DELETE FROM portainer_container WHERE node_id = ?1 AND name = ?2",
+                (node_id, name),
+            );
+            removed += 1;
+        }
+    }
+    removed
 }
 
 pub fn set_threshold_stage(db_path: &Path, key: &str, stage: i64) {

@@ -163,6 +163,80 @@ pub fn cert_event(
     })
 }
 
+// ---------------------------------------------------------------------------------------------
+// Containers
+//
+// A container is not a service, and the operator's rules for it differ in three ways:
+//
+//   * **One message per stop.** Services repeat every six hours; containers never do.
+//   * **A 30-minute quiet window.** "Every transition" was what he first asked for, and the moment a
+//     container crash-loops that means forty messages an hour. He then chose the window himself:
+//     the first transition speaks, the rest stay silent while it keeps failing.
+//   * **Silence for anything not running when we first looked.** That is what keeps a reboot from
+//     announcing six containers that were already down before it.
+
+/// How long a container stays quiet after it has been announced.
+pub const CONTAINER_QUIET_SECONDS: i64 = 30 * 60;
+
+/// Whether this transition is worth a message.
+///
+/// `baseline` is true for the first listing after this process starts: the state it records is
+/// history, not news.
+pub fn container_should_alert(
+    prev_state: &str,
+    now_state: &str,
+    alerted_at: i64,
+    now_ts: i64,
+    intentional: bool,
+    may_exit: bool,
+    baseline: bool,
+) -> bool {
+    if baseline || intentional || may_exit {
+        return false;
+    }
+    let was_running = prev_state.eq_ignore_ascii_case("running");
+    let is_running = now_state.eq_ignore_ascii_case("running");
+    // Only a running container that stopped is news. A recovery is not announced, and a container
+    // that was never running has nothing to compare against.
+    if !was_running || is_running {
+        return false;
+    }
+    now_ts - alerted_at >= CONTAINER_QUIET_SECONDS
+}
+
+/// The message itself. Tags mirror a service event's, so a machine-level pause covers it and the
+/// ignore list can name `portainer:<name>` like any other id.
+pub fn container_event(
+    node_id: &str,
+    node_label: &str,
+    name: &str,
+    state: &str,
+    image: &str,
+    stamp: i64,
+    dashboard_url: &str,
+) -> Event {
+    let what = if image.is_empty() {
+        String::new()
+    } else {
+        format!(" ({image})")
+    };
+    Event {
+        title: format!("🔴 container {name} stopped"),
+        head: String::new(),
+        message: format!(
+            "{name}{what} is {state}\n🖥  {node_label}\n🕒 {}",
+            crate::notify::stamp_of(stamp)
+        ),
+        priority: PRIORITY_OUTAGE,
+        tags: vec![
+            "rotating_light".into(),
+            format!("svc:portainer:{name}"),
+            format!("node:{node_id}"),
+        ],
+        click: dashboard_url.to_string(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

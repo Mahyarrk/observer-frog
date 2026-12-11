@@ -1,10 +1,19 @@
 //! Container states from Portainer's API.
 //!
 //! Deliberately not a Docker socket: reading a socket needs the docker group or a privileged
-//! container, and this program installs as the operator's own user. Portainer already holds that
-//! access, answers over HTTP, and behaves the same on every platform, so this is the cheap door.
+//! container, and this program installs as the operator's own user. Portainer is a separate service
+//! that has been given that access explicitly, answers over HTTP, and behaves the same on every
+//! platform, so it is the door.
+//!
+//! Note "given explicitly": a bare-binary Portainer is in no group by default and cannot read
+//! `/var/run/docker.sock` either. That is why [`Fetch::SocketUnreadable`] exists rather than being a
+//! theoretical state — the first real install reported six containers missing for exactly this
+//! reason, and before that a second one: no environment had been created at all.
 //!
 //! One call lists every container, so N containers cost one request per refresh rather than N.
+//!
+//! Nothing here knows how many containers there are, what they are called, or which compose project
+//! they belong to. Whatever the endpoint reports is the answer.
 
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -13,15 +22,85 @@ use std::time::{Duration, Instant};
 /// containers in it; this keeps that to one request.
 const TTL: Duration = Duration::from_secs(8);
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Container {
+    pub id: String,
     pub name: String,
     pub image: String,
     /// Portainer's own wording: running, exited, created, paused, restarting, dead.
     pub state: String,
 }
 
-static CACHE: Mutex<Option<(String, Instant, Vec<Container>)>> = Mutex::new(None);
+impl Container {
+    /// Running is the only state that counts as healthy. Paused included: a paused container is not
+    /// doing its job. Whether that deserves an alert is decided by the `may exit` and `intentional`
+    /// rules, not here.
+    pub fn is_running(&self) -> bool {
+        self.state.eq_ignore_ascii_case("running")
+    }
+}
+
+/// What Portainer told us, as distinguishable answers.
+///
+/// They are separate because they are separate *problems*, and because collapsing them is how "no
+/// containers" gets reported for a machine that has six. Every one of these occurred on a real
+/// install inside one afternoon.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Fetch {
+    /// Portainer answered and listed its containers.
+    Listing(Vec<Container>),
+    /// Reachable, authenticated, but no environment has been created.
+    NoEnvironment,
+    /// Reachable and authenticated, but Portainer cannot read Docker's socket.
+    SocketUnreadable,
+    /// Portainer refused the key.
+    KeyRefused,
+    /// Nothing answered.
+    Unreachable(String),
+    /// Something else; the sentence is Portainer's own rather than one we invented.
+    Refused(String),
+}
+
+impl Fetch {
+    pub fn containers(&self) -> &[Container] {
+        match self {
+            Fetch::Listing(c) => c,
+            _ => &[],
+        }
+    }
+
+    /// `(total, running)` — the numbers the card shows when it is healthy.
+    pub fn summary(&self) -> (usize, usize) {
+        match self {
+            Fetch::Listing(c) => (c.len(), c.iter().filter(|x| x.is_running()).count()),
+            _ => (0, 0),
+        }
+    }
+
+    /// The state the Portainer card itself carries, and the sentence under it.
+    pub fn card(&self) -> (&'static str, String) {
+        match self {
+            Fetch::Listing(_) => {
+                let (total, running) = self.summary();
+                let plural = if total == 1 { "container" } else { "containers" };
+                ("up", format!("{total} {plural}, {running} running"))
+            }
+            Fetch::NoEnvironment => (
+                "unavailable",
+                "Portainer has no environment set up".to_string(),
+            ),
+            Fetch::SocketUnreadable => (
+                "unavailable",
+                "Portainer cannot read Docker's socket".to_string(),
+            ),
+            Fetch::KeyRefused => ("unavailable", "Portainer refused the key".to_string()),
+            Fetch::Unreachable(e) => ("down", format!("no answer from Portainer: {e}")),
+            Fetch::Refused(e) => ("unavailable", e.clone()),
+        }
+    }
+}
+
+static CACHE: Mutex<Option<(String, Instant, Fetch)>> = Mutex::new(None);
 
 fn agent() -> ureq::Agent {
     let tls = rustls::ClientConfig::builder()
@@ -84,48 +163,109 @@ impl rustls::client::danger::ServerCertVerifier for AcceptAny {
     }
 }
 
-fn get_json(agent: &ureq::Agent, url: &str, token: &str) -> Result<serde_json::Value, String> {
-    let resp = agent
+/// A GET with the key, keeping the status and body of a failure instead of discarding them.
+fn get(agent: &ureq::Agent, url: &str, token: &str) -> Result<String, (u16, String)> {
+    match agent
         .get(url)
         .set("X-API-Key", token)
         .set("Accept", "application/json")
         .call()
-        .map_err(|e| match e {
-            ureq::Error::Status(code, _) if code == 401 || code == 403 => {
-                "Portainer refused the key (401/403); create an access token under My account".to_string()
-            }
-            ureq::Error::Status(code, _) => format!("Portainer answered {code}"),
-            other => format!("cannot reach Portainer: {other}"),
-        })?;
-    serde_json::from_reader(resp.into_reader()).map_err(|e| format!("Portainer sent no JSON: {e}"))
+    {
+        Ok(resp) => Ok(resp.into_string().unwrap_or_default()),
+        Err(ureq::Error::Status(code, resp)) => Err((code, resp.into_string().unwrap_or_default())),
+        Err(e) => Err((0, e.to_string())),
+    }
 }
 
-/// Every container Portainer knows about, across its first endpoint.
-pub fn containers(base: &str, token: &str) -> Result<Vec<Container>, String> {
+/// Classify a failure into the answer it actually is.
+fn classify(code: u16, body: &str) -> Fetch {
+    let lower = body.to_ascii_lowercase();
+    if code == 0 {
+        return Fetch::Unreachable(body.to_string());
+    }
+    if code == 401 || code == 403 {
+        return Fetch::KeyRefused;
+    }
+    if code == 404 || lower.contains("unable to find an environment") {
+        return Fetch::NoEnvironment;
+    }
+    if lower.contains("docker.sock")
+        || lower.contains("permission denied")
+        || lower.contains("cannot connect to the docker daemon")
+        || lower.contains("is the docker daemon running")
+    {
+        return Fetch::SocketUnreadable;
+    }
+    // Portainer's own sentence, trimmed: better an honest "it said this" than a state we invented.
+    let trimmed = body.trim();
+    if trimmed.is_empty() {
+        Fetch::Refused(format!("Portainer answered HTTP {code}"))
+    } else {
+        Fetch::Refused(trimmed.chars().take(160).collect())
+    }
+}
+
+/// Every container Portainer knows about.
+pub fn fetch(base: &str, token: &str) -> Fetch {
+    let key = format!("{base}\u{1}{}", token.len());
     if let Ok(guard) = CACHE.lock() {
-        if let Some((key, at, list)) = guard.as_ref() {
-            if key == base && at.elapsed() < TTL {
-                return Ok(list.clone());
+        if let Some((k, at, cached)) = guard.as_ref() {
+            if k == &key && at.elapsed() < TTL {
+                return cached.clone();
             }
         }
     }
+    let answer = fetch_uncached(base, token);
+    if let Ok(mut guard) = CACHE.lock() {
+        *guard = Some((key, Instant::now(), answer.clone()));
+    }
+    answer
+}
 
+fn fetch_uncached(base: &str, token: &str) -> Fetch {
+    if token.trim().is_empty() {
+        return Fetch::Refused("no Portainer key is configured".into());
+    }
     let agent = agent();
-    let endpoints = get_json(&agent, &format!("{base}/api/endpoints"), token)?;
-    // Portainer numbers endpoints from 1. The first is the local socket, which is what a single-host
-    // install has; more than one would need a choice this version does not offer.
-    let endpoint = endpoints
-        .as_array()
-        .and_then(|a| a.first())
+
+    let endpoints = match get(&agent, &format!("{base}/api/endpoints"), token) {
+        Ok(body) => body,
+        Err((code, body)) => return classify(code, &body),
+    };
+    let parsed: serde_json::Value = match serde_json::from_str(&endpoints) {
+        Ok(v) => v,
+        Err(e) => return Fetch::Refused(format!("Portainer sent no JSON: {e}")),
+    };
+    let list = match parsed.as_array() {
+        Some(a) => a,
+        None => return Fetch::Refused("Portainer sent no endpoint list".into()),
+    };
+    if list.is_empty() {
+        // Reachable, authenticated, and genuinely has no environment. A 404 from a container call
+        // would say the same thing; this is the cheaper way to learn it.
+        return Fetch::NoEnvironment;
+    }
+    let endpoint = match list
+        .first()
         .and_then(|e| e.get("Id"))
         .and_then(|v| v.as_i64())
-        .ok_or_else(|| "no Portainer endpoint is configured".to_string())?;
+    {
+        Some(id) => id,
+        None => return Fetch::Refused("no Portainer endpoint is configured".into()),
+    };
 
-    let all = get_json(
+    let body = match get(
         &agent,
         &format!("{base}/api/endpoints/{endpoint}/docker/containers/json?all=1"),
         token,
-    )?;
+    ) {
+        Ok(b) => b,
+        Err((code, b)) => return classify(code, &b),
+    };
+    let all: serde_json::Value = match serde_json::from_str(&body) {
+        Ok(v) => v,
+        Err(e) => return Fetch::Refused(format!("Portainer sent no JSON: {e}")),
+    };
 
     let mut out = Vec::new();
     for c in all.as_array().map(|a| a.as_slice()).unwrap_or(&[]) {
@@ -141,17 +281,89 @@ pub fn containers(base: &str, token: &str) -> Result<Vec<Container>, String> {
             continue;
         }
         out.push(Container {
+            id: c
+                .get("Id")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string(),
             name,
-            image: c.get("Image").and_then(|v| v.as_str()).unwrap_or("").to_string(),
-            state: c.get("State").and_then(|v| v.as_str()).unwrap_or("unknown").to_string(),
+            image: c
+                .get("Image")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string(),
+            state: c
+                .get("State")
+                .and_then(|v| v.as_str())
+                .unwrap_or("unknown")
+                .to_string(),
         });
     }
     out.sort_by(|a, b| a.name.cmp(&b.name));
+    Fetch::Listing(out)
+}
 
-    if let Ok(mut guard) = CACHE.lock() {
-        *guard = Some((base.to_string(), Instant::now(), out.clone()));
+/// How long Docker waits between SIGTERM and SIGKILL. Docker's default is 10 seconds, which is not
+/// enough for a database under load, and `stop` escalates to SIGKILL when it elapses — so the grace
+/// is the difference between a clean shutdown and an unplanned one.
+pub const GRACE_SECONDS: u32 = 30;
+
+/// Placeholder for the endpoint id, substituted once it has been read from the API.
+const ENDPOINT_SLOT: &str = "{endpoint}";
+
+/// Start, stop or restart one container, through Portainer's proxy to the Docker daemon.
+///
+/// There is no `kill`: `stop` already ends in a SIGKILL when the grace period runs out, so a separate
+/// verb would offer no capability — only a way to skip the grace period.
+pub fn action(base: &str, token: &str, container: &str, action: &str, grace: u32) -> Result<(), String> {
+    if token.trim().is_empty() {
+        return Err("no Portainer key is configured".into());
     }
-    Ok(out)
+    let agent = agent();
+    let endpoints = get(&agent, &format!("{base}/api/endpoints"), token)
+        .map_err(|(code, b)| format!("Portainer answered {code}: {b}"))?;
+    let parsed: serde_json::Value =
+        serde_json::from_str(&endpoints).map_err(|e| format!("Portainer sent no JSON: {e}"))?;
+    let id = parsed
+        .as_array()
+        .and_then(|a| a.first())
+        .and_then(|e| e.get("Id"))
+        .and_then(|v| v.as_i64())
+        .ok_or_else(|| "Portainer has no environment set up".to_string())?;
+
+    let tail = match action {
+        "start" => format!("/docker/containers/{}/start", enc(container)),
+        "stop" => format!("/docker/containers/{}/stop?t={grace}", enc(container)),
+        "restart" => format!("/docker/containers/{}/restart?t={grace}", enc(container)),
+        other => return Err(format!("unknown action: {other}")),
+    };
+    let url = format!("{base}/api/endpoints/{id}{tail}");
+
+    match agent.post(&url).set("X-API-Key", token).call() {
+        // 204 is Docker's normal answer to all three verbs; 304 means "already in that state".
+        Ok(_) => Ok(()),
+        Err(ureq::Error::Status(304, _)) => Ok(()),
+        Err(ureq::Error::Status(code, resp)) => {
+            let body = resp.into_string().unwrap_or_default();
+            Err(format!("Portainer answered {code}: {}", body.trim().chars().take(160).collect::<String>()))
+        }
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+/// Percent-encode only what a container name could contain that would break a path. Docker names are
+/// `[a-zA-Z0-9][a-zA-Z0-9_.-]*`, so this changes nothing in practice — but a name is operator data.
+fn enc(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for b in s.bytes() {
+        match b {
+            b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_' | b'.' | b'-' | b'~' => {
+                out.push(b as char)
+            }
+            _ => out.push_str(&format!("%{b:02X}")),
+        }
+    }
+    out
 }
 
 /// The API key, from the file the config points at. A key in the config file itself would be a
@@ -164,4 +376,88 @@ pub fn read_token(path: &std::path::Path) -> Result<String, String> {
         return Err(format!("the Portainer key file {} is empty", path.display()));
     }
     Ok(token)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn c(name: &str, state: &str) -> Container {
+        Container {
+            id: name.to_string(),
+            name: name.to_string(),
+            image: "img".into(),
+            state: state.into(),
+        }
+    }
+
+    #[test]
+    fn running_is_the_only_healthy_state() {
+        assert!(c("a", "running").is_running());
+        assert!(c("a", "Running").is_running());
+        assert!(!c("a", "paused").is_running());
+        assert!(!c("a", "exited").is_running());
+    }
+
+    #[test]
+    fn a_listing_reads_as_a_count_on_the_card() {
+        let f = Fetch::Listing(vec![c("a", "running"), c("b", "exited")]);
+        assert_eq!(f.card(), ("up", "2 containers, 1 running".to_string()));
+    }
+
+    #[test]
+    fn one_container_is_not_containers() {
+        assert_eq!(
+            Fetch::Listing(vec![c("a", "running")]).card().1,
+            "1 container, 1 running"
+        );
+    }
+
+    #[test]
+    fn every_answer_says_something_different() {
+        let seen: Vec<String> = [
+            Fetch::Listing(vec![]),
+            Fetch::NoEnvironment,
+            Fetch::SocketUnreadable,
+            Fetch::KeyRefused,
+            Fetch::Unreachable("timed out".into()),
+        ]
+        .iter()
+        .map(|f| f.card().1)
+        .collect();
+        let unique: std::collections::HashSet<&String> = seen.iter().collect();
+        assert_eq!(unique.len(), 5, "each state must read differently: {seen:?}");
+    }
+
+    #[test]
+    fn the_failures_are_told_apart() {
+        assert_eq!(classify(401, ""), Fetch::KeyRefused);
+        assert_eq!(classify(403, ""), Fetch::KeyRefused);
+        assert_eq!(
+            classify(
+                404,
+                "{\"message\":\"Unable to find an environment with the specified identifier\"}"
+            ),
+            Fetch::NoEnvironment
+        );
+        assert_eq!(
+            classify(500, "permission denied while trying to connect to the Docker daemon socket at unix:///var/run/docker.sock"),
+            Fetch::SocketUnreadable
+        );
+        assert!(matches!(classify(0, "connection refused"), Fetch::Unreachable(_)));
+        assert!(matches!(classify(500, "something else"), Fetch::Refused(_)));
+    }
+
+    #[test]
+    fn names_are_encoded_only_when_they_have_to_be() {
+        assert_eq!(enc("nomad_mysql"), "nomad_mysql");
+        assert_eq!(enc("my.app-1"), "my.app-1");
+        assert_eq!(enc("a/b"), "a%2Fb");
+    }
+
+    #[test]
+    fn an_empty_listing_is_still_up_with_zero_containers() {
+        let f = Fetch::Listing(vec![]);
+        assert_eq!(f.card(), ("up", "0 containers, 0 running".to_string()));
+    }
 }

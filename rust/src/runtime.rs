@@ -165,6 +165,11 @@ pub fn run(cfg: Config, config_path: Option<PathBuf>, tls: Option<(PathBuf, Path
     let p = Arc::new(poller::Poller::new());
     *poller_holder.lock().unwrap() = Some(Arc::clone(&p));
 
+    // True once the first container listing of this process has been recorded. A baseline, not
+    // news: see containers::wave.
+    static PORTAINER_BASELINE: std::sync::atomic::AtomicBool =
+        std::sync::atomic::AtomicBool::new(false);
+
     let sweeper_halt = p.halt_flag();
     let asked_to_pair: Arc<Mutex<bool>> = Arc::new(Mutex::new(false));
     // Remembered from the last discovery answer: the port the head's dashboard listens on. Pairing
@@ -193,13 +198,27 @@ pub fn run(cfg: Config, config_path: Option<PathBuf>, tls: Option<(PathBuf, Path
 
                 // `sample_for`, not `sample`: a per-service interval needs to know which node's
                 // history to ask, and the boot-time copy is not it.
-                let rows = poller::sample_for(
+                let mut rows = poller::sample_for(
                     &cfg_now.services,
                     None,
                     &cfg_now.db_path,
                     &cfg_now.node_id,
                 );
                 let ts = crate::db::now();
+
+                // Containers, when this machine knows where its Portainer is. The first listing of
+                // this process is a baseline: it records what is already true and says nothing, which
+                // is what keeps a reboot from announcing every container that was down anyway.
+                let baseline = !PORTAINER_BASELINE.swap(true, Ordering::Relaxed);
+                let dashboard_url = app
+                    .notifier
+                    .lock()
+                    .ok()
+                    .and_then(|n| n.as_ref().map(|x| x.dashboard_url().to_string()))
+                    .unwrap_or_default();
+                let container_events =
+                    crate::containers::wave(&cfg_now, &mut rows, baseline, ts, &dashboard_url);
+
                 let state_rows: Vec<state::Row> = rows
                     .iter()
                     .map(|r| state::Row {
@@ -239,6 +258,11 @@ pub fn run(cfg: Config, config_path: Option<PathBuf>, tls: Option<(PathBuf, Path
                             n.set_quiet(cfg_now.quiet.clone());
                             if !changes.is_empty() {
                                 n.submit(&changes);
+                            }
+                            // Container stops, through the same filter as everything else, so a
+                            // machine pause and quiet hours cover them too.
+                            if !container_events.is_empty() {
+                                n.submit_events(container_events);
                             }
                             // A service that has been down for hours has said nothing since its
                             // first message. This is where it says so again, on the same wave, so the
