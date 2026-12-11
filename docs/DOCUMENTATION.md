@@ -1199,8 +1199,9 @@ Shipped so far:
 | 0.8.4 | Disk and certificate alerts, both off until asked for; a disk needs two marks so it cannot flap at the line; a certificate speaks at 21 days and again at 7 |
 | 0.8.5 | `observer-frog doctor` names what is wrong without changing it; `verify` proves a backup before the day it is needed; a service can carry its own poll interval |
 | 0.8.6 | Quiet hours on a schedule, silence without stopping the probes; the pause control moves onto the machine's own card and counts down to the second; a nightly copy of this install's archive in Google Drive, under the operator's own OAuth client |
+| 0.8.7 | Containers, read through Portainer and shown as children of its card; five distinguishable failure states instead of one vague "down"; start, stop and restart behind a password; Docker finally offered on Linux |
 
-**0.8.6 is the current release.** 335 tests, one source tree, three platforms, three published binaries.
+**0.8.7 is the current release.** 344 tests, one source tree, three platforms, three published binaries.
 
 Two dependency advisories were closed here and the details are worth keeping: `libsqlite3-sys` through
 `rusqlite` (CVE-2026-119375) and `crypto-bigint` through `p256` (RUSTSEC-2026-0387, timing
@@ -1293,6 +1294,48 @@ merely hidden: `Connect` returns 409 and the nightly checkbox is refused in `set
 client is configured, because a schedule that cannot run is a promise the interface should not accept.
 The client id is public and is echoed back to fill the field; the secret never is, only whether one is
 set.
+
+### What 0.8.7 added
+
+**Containers come from Portainer, not from a socket.** The observer installs as the operator's own user
+and `/var/run/docker.sock` is `root:docker 660`; adding that user to the `docker` group would make a
+monitor root-equivalent. Portainer is a separate service that has been given the access deliberately,
+so it is the door: `GET /api/endpoints`, then
+`GET /api/endpoints/{id}/docker/containers/json?all=1`. One request per wave for every container,
+cached eight seconds.
+
+**Five states, because one install produced four of them in an afternoon.** An endpoint list of `[]`
+(no environment created), a 404 from a container call, a socket Portainer could not read, a refused
+key, and a Portainer that was not running all used to be "no containers". They now read:
+
+| State | Card |
+|---|---|
+| listing | `6 containers, 6 running` |
+| no environment | *Portainer has no environment set up* |
+| socket unreadable | *Portainer cannot read Docker's socket* |
+| key refused | *Portainer refused the key* |
+| unreachable | *no answer from Portainer* |
+
+Containers render as `unknown` while the card carries the fault — never as six confident reds blaming
+the containers for a dashboard being down.
+
+**Nothing is hardcoded.** No container names, no count, no compose project, no endpoint id (a real
+install numbered its environment **6**, not 1). Actions are derived from the state Docker reports:
+`running` offers stop and restart, a stopped container offers start.
+
+**Alerting.** One message per stop, cleared on recovery, never repeated on a timer. A crash loop is
+silenced for 30 minutes after the first message. A container that was already stopped when the process
+started is a baseline, not news — which is what keeps a reboot quiet.
+
+**Controls are three verbs and require the password again.** `kill` is not among them: `stop` already
+sends SIGKILL when its grace period expires, so a separate verb would only skip the grace. Stop and
+restart pass `t=30` through Portainer's proxy rather than Docker's 10-second default, which is the one
+thing this does better than Portainer's own UI. A grant is bound to one container and one action,
+expires in 60 seconds, and is spent by its first use whatever the outcome.
+
+**Docker is a catalog entry on Linux.** It probes the process (`dockerd`), never the socket, and its
+green means *the engine is running* — it says nothing about the containers inside, which is what the
+Portainer card is for.
 
 ### Deliberately not doing
 

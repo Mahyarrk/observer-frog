@@ -127,12 +127,12 @@ notes = "Game-streaming host (Moonlight). 47984/47989/47990 + 48010; 47990 is th
 
 [[catalog]]
 id = "docker"
-os = ["macos"]
+os = ["linux", "macos"]
 name = "Docker"
 group = "Containers"
 probe = "process"
-process_match = "com.docker.backend"
-notes = "Daemon. Containers are enumerated through the runtime, not as ordinary listeners."
+process_match = "docker"
+notes = "The engine, not the containers. On Linux that is dockerd, on macOS Docker Desktop's com.docker.backend; both carry the word, so one match serves both platforms. No socket is involved, which is the point: the observer runs as the operator's own user and cannot read /var/run/docker.sock. A green card means the daemon is running and says nothing about what is inside it — containers are the Portainer card's business."
 
 [[catalog]]
 id = "ntfy"

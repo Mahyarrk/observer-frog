@@ -215,6 +215,58 @@ fn drive_client_is_set(text: &str) -> bool {
     id && secret
 }
 
+/// `[portainer] url` and `token_file`. The key itself never goes in this file — it gets its own
+/// 0600 file, and this table only says where that file is.
+fn set_portainer(text: &str, url: &str, token_file: &str) -> String {
+    let mut lines: Vec<String> = text.lines().map(|l| l.to_string()).collect();
+    let start = lines.iter().position(|l| l.trim() == "[portainer]");
+    match start {
+        Some(i) => {
+            // The table's own keys end at the next header or the end of the file.
+            let end = lines
+                .iter()
+                .enumerate()
+                .skip(i + 1)
+                .find(|(_, l)| l.trim_start().starts_with('['))
+                .map(|(j, _)| j)
+                .unwrap_or(lines.len());
+            let mut seen_url = false;
+            let mut seen_token = false;
+            for line in lines.iter_mut().take(end).skip(i + 1) {
+                let trimmed = line.trim_start().to_string();
+                if trimmed.starts_with("url") && trimmed.contains('=') {
+                    *line = format!("url = \"{url}\"");
+                    seen_url = true;
+                } else if trimmed.starts_with("token_file") && trimmed.contains('=') {
+                    *line = format!("token_file = \"{token_file}\"");
+                    seen_token = true;
+                }
+            }
+            let mut insert_at = end;
+            if !seen_token {
+                lines.insert(insert_at, format!("token_file = \"{token_file}\""));
+                insert_at += 1;
+            }
+            if !seen_url {
+                lines.insert(insert_at, format!("url = \"{url}\""));
+            }
+            let mut out = lines.join("\n");
+            out.push('\n');
+            out
+        }
+        None => {
+            let mut out = text.to_string();
+            if !out.ends_with('\n') && !out.is_empty() {
+                out.push('\n');
+            }
+            out.push_str(&format!(
+                "\n[portainer]\nurl = \"{url}\"\ntoken_file = \"{token_file}\"\n"
+            ));
+            out
+        }
+    }
+}
+
 fn set_drive_enabled(text: &str, on: bool) -> String {
     let want = if on { "true" } else { "false" };
     let mut lines: Vec<String> = text.lines().map(|l| l.to_string()).collect();
@@ -766,6 +818,20 @@ pub fn apply(path: &Path, changes: &serde_json::Value) -> Result<Vec<String>, St
         text = set_drive_enabled(&text, v);
         if text != before {
             note(&mut changed, "drive_enabled");
+        }
+    }
+
+    // The Portainer URL and key location travel together: a token file without a URL is meaningless,
+    // and the key file is written by the caller before this runs.
+    if let Some(url) = changes.get("portainer_url").and_then(|x| x.as_str()) {
+        let token_file = changes
+            .get("portainer_token_file")
+            .and_then(|x| x.as_str())
+            .unwrap_or("");
+        let before = text.clone();
+        text = set_portainer(&text, url.trim(), token_file.trim());
+        if text != before {
+            note(&mut changed, "portainer");
         }
     }
 

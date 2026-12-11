@@ -1809,6 +1809,20 @@
       padding-top: 0.55rem;
     }
 
+    /* A container row: name, state, then the small controls. Deliberately quiet — these act on real
+       workloads, so they must not read like the primary buttons of the card. */
+    .child-actions { margin-left: auto; display: flex; gap: 0.25rem; flex-wrap: wrap; }
+    .child-act, .child-toggle {
+      font-family: var(--font-mono); font-size: 0.68rem; line-height: 1;
+      padding: 0.25em 0.45em; border-radius: 6px; cursor: pointer;
+      background: transparent; color: var(--text-secondary);
+      border: 1px solid var(--border-subtle, rgba(148,163,184,0.25));
+    }
+    .child-act:hover { color: var(--accent); border-color: var(--accent); }
+    .child-toggle.on { color: var(--accent); border-color: var(--accent);
+      background: color-mix(in srgb, var(--accent) 18%, transparent); }
+    .child-err { flex-basis: 100%; font-size: 0.7rem; color: #ef4444; }
+
     .card-children summary {
       display: flex;
       align-items: center;
@@ -2388,6 +2402,7 @@
           <button class="settings-subtab" type="button" role="tab" data-subtab="notify">Notifications</button>
           <button class="settings-subtab" type="button" role="tab" data-subtab="proxy">Proxy</button>
           <button class="settings-subtab" type="button" role="tab" data-subtab="backup">Backup</button>
+          <button class="settings-subtab" type="button" role="tab" data-subtab="containers">Containers</button>
           </div>
 
         <div class="settings-panel" data-panel="node">
@@ -2722,6 +2737,33 @@
 
               <div id="push-devices" style="margin-top:1em"></div>
             </div>
+          </div>
+        </div>
+
+        <div class="settings-panel" data-panel="containers" hidden>
+          <div class="settings-card">
+            <h2 class="settings-title">Portainer</h2>
+            <p class="settings-hint">
+              Containers are read through Portainer, because the observer runs as your user and cannot
+              read Docker's socket. It must be the Portainer on this machine. The key is validated
+              before it is saved and is never shown again.
+            </p>
+            <label class="settings-hint" for="ct-url">Portainer URL</label>
+            <input class="auth-input" id="ct-url" type="text" autocomplete="off" spellcheck="false"
+                   placeholder="https://127.0.0.1:9443" style="width:100%" />
+            <label class="settings-hint" for="ct-key" style="margin-top:.5em">API key</label>
+            <input class="auth-input" id="ct-key" type="password" autocomplete="off"
+                   placeholder="leave empty to keep the current key" style="width:100%" />
+            <div style="display:flex;gap:.5em;margin-top:.6em;flex-wrap:wrap">
+              <button class="settings-btn" type="button" id="ct-save">Save</button>
+              <button class="settings-btn" type="button" id="ct-clear">Turn off</button>
+            </div>
+            <p class="settings-hint" id="ct-note"></p>
+          </div>
+          <div class="settings-card">
+            <h2 class="settings-title">What Portainer sees</h2>
+            <p class="settings-hint" id="ct-state">not checked yet</p>
+            <div id="ct-list"></div>
           </div>
         </div>
 
@@ -3840,10 +3882,28 @@
             if (Array.isArray(svc.children) && svc.children.length > 0) {
               const rows = svc.children.map(c => {
                 const cst = normalizeStatus(c.status);
+                const name = escapeHtml(c.name);
+                // Pinning is what makes a container ours to touch; it never changes alerting, which
+                // is why it is a separate little switch rather than a mode.
+                const pin = `<button type="button" class="child-toggle${c.pinned ? ' on' : ''}"
+                    data-cflag="pinned" data-cnode="${escapeHtml(c.name)}"
+                    title="${c.pinned ? 'Pinned: controls are available' : 'Pin to allow start, stop and restart'}">pin</button>`;
+                const exit = `<button type="button" class="child-toggle${c.may_exit ? ' on' : ''}"
+                    data-cflag="may_exit" data-cnode="${escapeHtml(c.name)}"
+                    title="${c.may_exit ? 'Expected to exit: its stops are silent' : 'Mark as a job that exits by design'}">may exit</button>`;
+                const verbs = c.pinned
+                  ? (cst === 'up'
+                      ? `<button type="button" class="child-act" data-cact="stop" data-cnode="${escapeHtml(c.name)}">stop</button>
+                         <button type="button" class="child-act" data-cact="restart" data-cnode="${escapeHtml(c.name)}">restart</button>`
+                      : `<button type="button" class="child-act" data-cact="start" data-cnode="${escapeHtml(c.name)}">start</button>`)
+                  : '';
+                const err = c.error ? `<span class="child-err">${escapeHtml(c.error)}</span>` : '';
                 return `
                   <div class="child-row">
-                    <span class="child-name">${escapeHtml(c.name)}</span>
+                    <span class="child-name">${name}</span>
                     <span class="child-status child-${cst}">${cst === 'up' ? '●' : '○'} ${escapeHtml(c.detail || cst)}</span>
+                    <span class="child-actions">${verbs}${pin}${exit}</span>
+                    ${err}
                   </div>
                 `;
               }).join('');
@@ -5751,6 +5811,94 @@
       }
 
       // ---- Backup tab -----------------------------------------------------------------------
+      // ---- containers -------------------------------------------------------------------------
+      // Pinning is permission to act, not a change in alerting. Every container in the dropdown
+      // alerts; only a pinned one grows buttons.
+      function containerRow(c) {
+        const name = escapeHtml(c.name);
+        const up = !!c.running;
+        const verbs = !c.pinned ? '' : (up
+          ? `<button class="child-act" data-cact="stop" data-cnode="${name}">stop</button>
+             <button class="child-act" data-cact="restart" data-cnode="${name}">restart</button>`
+          : `<button class="child-act" data-cact="start" data-cnode="${name}">start</button>`);
+        return `<div class="child-row">
+          <span class="child-name">${name}</span>
+          <span class="child-status child-${up ? 'up' : 'down'}">${up ? '●' : '○'} ${escapeHtml(c.state)}</span>
+          <span class="child-actions">${verbs}
+            <button class="child-toggle${c.pinned ? ' on' : ''}" data-cflag="pinned" data-cnode="${name}"
+              title="Pin to allow start, stop and restart">pin</button>
+            <button class="child-toggle${c.may_exit ? ' on' : ''}" data-cflag="may_exit" data-cnode="${name}"
+              title="Expected to exit: its stops stay silent">may exit</button>
+          </span>
+          ${c.error ? `<span class="child-err">${escapeHtml(c.error)}</span>` : ''}
+        </div>`;
+      }
+
+      async function loadContainers() {
+        let d;
+        try { d = await api('/api/portainer'); } catch (_) { return; }
+        if (!d || d.ok === false) return;
+        const urlEl = document.getElementById('ct-url');
+        if (urlEl && document.activeElement !== urlEl) urlEl.value = d.url || '';
+        const stateEl = document.getElementById('ct-state');
+        if (stateEl) {
+          stateEl.textContent = d.configured
+            ? `${d.state} - ${d.detail}${d.key_set ? '' : ' (no key saved)'}`
+            : 'No Portainer is configured yet.';
+        }
+        const list = document.getElementById('ct-list');
+        if (!list) return;
+        const rows = (d.containers || []).map(containerRow).join('');
+        list.innerHTML = rows || '<p class="settings-hint">Portainer reports no containers.</p>';
+      }
+
+      /// Two steps and the password, because these act on real workloads.
+      async function containerAction(name, act) {
+        if (!window.confirm(`${act.toUpperCase()} ${name}\n\nThis acts on a real container.`)) return;
+        const pw = window.prompt(`Password to ${act} ${name}`);
+        if (!pw) return;
+        const g = await api('/api/portainer/grant', { method: 'POST', body: { container: name, action: act, password: pw } });
+        if (!g || g.ok === false) { window.alert((g && g.error) || 'refused'); return; }
+        const r = await api('/api/portainer/action', { method: 'POST', body: { container: name, action: act, grant: g.grant } });
+        if (!r || r.ok === false) window.alert((r && r.error) || 'the action failed');
+        loadContainers();
+        fetchStatus(false);
+      }
+
+      document.addEventListener('click', async (e) => {
+        const t = e.target.closest('[data-cflag],[data-cact]');
+        if (!t) return;
+        e.preventDefault();
+        const name = t.dataset.cnode;
+        if (t.dataset.cflag) {
+          const on = !t.classList.contains('on');
+          const r = await api('/api/portainer/flag', { method: 'POST', body: { container: name, flag: t.dataset.cflag, on } });
+          if (r && r.ok === false) window.alert(r.error || 'that did not save');
+          loadContainers();
+          fetchStatus(false);
+          return;
+        }
+        containerAction(name, t.dataset.cact);
+      });
+
+      document.getElementById('ct-save')?.addEventListener('click', async () => {
+        const url = (document.getElementById('ct-url') || {}).value || '';
+        const key = (document.getElementById('ct-key') || {}).value || '';
+        const note = document.getElementById('ct-note');
+        const r = await api('/api/portainer/settings', { method: 'POST', body: { url: url.trim(), key: key.trim() } });
+        if (note) note.textContent = (r && r.ok === false) ? (r.error || 'that did not save') : 'Saved.';
+        const keyEl = document.getElementById('ct-key');
+        if (r && r.ok !== false && keyEl) keyEl.value = '';
+        loadContainers();
+      });
+
+      document.getElementById('ct-clear')?.addEventListener('click', async () => {
+        const note = document.getElementById('ct-note');
+        const r = await api('/api/portainer/settings', { method: 'POST', body: { url: '', key: '' } });
+        if (note) note.textContent = (r && r.ok === false) ? (r.error || 'that did not clear') : 'Turned off.';
+        loadContainers();
+      });
+
       function backupInit() {
         const exportBtn = document.getElementById('backup-export');
         if (!exportBtn) return;
@@ -6746,6 +6894,7 @@
           if (b.dataset.subtab === 'notify') { buildRoutes(true); loadPush(true); }
           if (b.dataset.subtab === 'proxy') loadProxy(true);
           if (b.dataset.subtab === 'backup') { backupInit(); loadDrive(); }
+          if (b.dataset.subtab === 'containers') { loadContainers(); }
           if (b.dataset.subtab === 'notify') loadQuiet();
         });
       });

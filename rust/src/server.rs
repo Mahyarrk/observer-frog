@@ -797,6 +797,13 @@ pub const DASHBOARD_ROUTES: &[&str] = &[
     "/api/services/add",
     "/api/services/add-custom",
     "/api/pause",
+    // Portainer: the key and the containers. Four are POST verbs that change something; the GET is
+    // what the settings tab reads.
+    "/api/portainer",
+    "/api/portainer/settings",
+    "/api/portainer/flag",
+    "/api/portainer/grant",
+    "/api/portainer/action",
     "/api/services/remove",
     "/api/services/rename",
     "/api/telegram",
@@ -1811,38 +1818,180 @@ fn route(
                 Err(e) => (400, json_ct, json_bytes(&json!({"ok": false, "error": e})), false),
             }
         }
+        // ---- Portainer: the key, the containers, and the three verbs -------------------------------
+        //
+        // The key is a secret with real power (it can stop a database), so it is validated before it
+        // is stored, it is never echoed back, and it lives in its own 0600 file rather than in the
+        // config. Local only: a key for a Portainer on another machine is a different trust boundary
+        // and this version does not take it.
+        ("GET" | "HEAD", _) if normalized == "/api/portainer" => {
+            let cfg = crate::config::load(Some(&crate::settings::target(&app.cfg)))
+                .unwrap_or_else(|_| app.cfg.clone());
+            let Some(pa) = cfg.portainer.as_ref() else {
+                return (200, json_ct, json_bytes(&json!({
+                    "ok": true, "configured": false, "url": "", "key_set": false,
+                    "state": "off", "detail": "no Portainer is configured", "containers": [],
+                })), false);
+            };
+            let token = pa.token_file.as_deref().and_then(|p| crate::portainer::read_token(p).ok());
+            let answer = match token.as_deref() {
+                Some(t) => crate::portainer::fetch(&pa.url, t),
+                None => crate::portainer::Fetch::Refused("no key file is configured".into()),
+            };
+            let (state, detail) = answer.card();
+            let known = crate::db::load_containers(&cfg.db_path, &cfg.node_id);
+            let containers: Vec<Value> = answer
+                .containers()
+                .iter()
+                .map(|c| {
+                    let row = known.get(&c.name).cloned().unwrap_or_default();
+                    json!({
+                        "name": c.name,
+                        "image": c.image,
+                        "state": c.state,
+                        "running": c.is_running(),
+                        "pinned": row.pinned,
+                        "may_exit": row.may_exit,
+                        "intentional": row.intentional,
+                        "error": row.last_error,
+                    })
+                })
+                .collect();
+            (200, json_ct, json_bytes(&json!({
+                "ok": true,
+                "configured": true,
+                "url": pa.url,
+                "key_set": token.is_some(),
+                "state": state,
+                "detail": detail,
+                "containers": containers,
+            })), false)
+        }
+        ("POST", _) if normalized == "/api/portainer/settings" => {
+            let body: Value = serde_json::from_slice(&req.body).unwrap_or(json!({}));
+            let url = body.get("url").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+            let key = body.get("key").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+            if url.is_empty() {
+                return (400, json_ct, json_bytes(&json!({"ok": false, "error": "a Portainer URL is required"})), false);
+            }
+            if !crate::containers::is_this_machine(&url) {
+                return (400, json_ct, json_bytes(&json!({
+                    "ok": false,
+                    "error": "Portainer must be on this machine: a key for another host is a different trust boundary"
+                })), false);
+            }
+            // Validate before storing. A key that has never worked is worse than no key, because the
+            // cards go quiet instead of saying they are misconfigured.
+            if !key.is_empty() {
+                match crate::portainer::fetch(&url, &key) {
+                    crate::portainer::Fetch::KeyRefused => {
+                        return (400, json_ct, json_bytes(&json!({"ok": false, "error": "Portainer refused that key"})), false);
+                    }
+                    crate::portainer::Fetch::Unreachable(e) => {
+                        return (400, json_ct, json_bytes(&json!({"ok": false, "error": format!("nothing answered at that address: {e}")})), false);
+                    }
+                    _ => {}
+                }
+            }
+            let key_path = crate::settings::target(&app.cfg)
+                .parent()
+                .map(|p| p.join("portainer.key"))
+                .unwrap_or_else(|| std::path::PathBuf::from("portainer.key"));
+            if !key.is_empty() {
+                if let Err(e) = std::fs::write(&key_path, key.as_bytes()) {
+                    return (500, json_ct, json_bytes(&json!({"ok": false, "error": format!("cannot write the key file: {e}")})), false);
+                }
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    let _ = std::fs::set_permissions(&key_path, std::fs::Permissions::from_mode(0o600));
+                }
+            }
+            let changes = json!({
+                "portainer_url": url,
+                "portainer_token_file": key_path.display().to_string(),
+            });
+            match crate::settings::apply(&crate::settings::target(&app.cfg), &changes) {
+                Ok(_) => (200, json_ct, json_bytes(&json!({"ok": true, "key_file": key_path.display().to_string()})), false),
+                Err(e) => (500, json_ct, json_bytes(&json!({"ok": false, "error": e})), false),
+            }
+        }
+        ("POST", _) if normalized == "/api/portainer/flag" => {
+            let body: Value = serde_json::from_slice(&req.body).unwrap_or(json!({}));
+            let container = body.get("container").and_then(|v| v.as_str()).unwrap_or("");
+            let flag = body.get("flag").and_then(|v| v.as_str()).unwrap_or("");
+            let on = body.get("on").and_then(|v| v.as_bool()).unwrap_or(false);
+            if container.is_empty() || !matches!(flag, "pinned" | "may_exit") {
+                return (400, json_ct, json_bytes(&json!({"ok": false, "error": "container and flag are required"})), false);
+            }
+            crate::db::set_container_flag(&app.cfg.db_path, &app.cfg.node_id, container, flag, on);
+            (200, json_ct, json_bytes(&json!({"ok": true, "container": container, "flag": flag, "on": on})), false)
+        }
+        ("POST", _) if normalized == "/api/portainer/grant" => {
+            let body: Value = serde_json::from_slice(&req.body).unwrap_or(json!({}));
+            let container = body.get("container").and_then(|v| v.as_str()).unwrap_or("");
+            let action = body.get("action").and_then(|v| v.as_str()).unwrap_or("");
+            let password = body.get("password").and_then(|v| v.as_str()).unwrap_or("");
+            if !matches!(action, "start" | "stop" | "restart") {
+                return (400, json_ct, json_bytes(&json!({"ok": false, "error": "unknown action"})), false);
+            }
+            // Pinning is what says "these are mine to touch". An unpinned container has no buttons,
+            // and this is the check that makes that true rather than cosmetic.
+            let row = crate::db::load_containers(&app.cfg.db_path, &app.cfg.node_id)
+                .remove(container)
+                .unwrap_or_default();
+            if !row.pinned {
+                return (409, json_ct, json_bytes(&json!({"ok": false, "error": "pin this container first"})), false);
+            }
+            if !crate::auth::verify_password(&app.cfg.db_path, password) {
+                return (403, json_ct, json_bytes(&json!({"ok": false, "error": "wrong password"})), false);
+            }
+            match crate::containers::issue_grant(container, action) {
+                Some(grant) => (200, json_ct, json_bytes(&json!({"ok": true, "grant": grant, "expires_in": 60})), false),
+                None => (500, json_ct, json_bytes(&json!({"ok": false, "error": "cannot issue a grant"})), false),
+            }
+        }
+        ("POST", _) if normalized == "/api/portainer/action" => {
+            let body: Value = serde_json::from_slice(&req.body).unwrap_or(json!({}));
+            let container = body.get("container").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            let action = body.get("action").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            let grant = body.get("grant").and_then(|v| v.as_str()).unwrap_or("");
+            let cfg = crate::config::load(Some(&crate::settings::target(&app.cfg)))
+                .unwrap_or_else(|_| app.cfg.clone());
+            let Some(pa) = cfg.portainer.as_ref() else {
+                return (409, json_ct, json_bytes(&json!({"ok": false, "error": "no Portainer is configured"})), false);
+            };
+            let Some(token) = pa.token_file.as_deref().and_then(|p| crate::portainer::read_token(p).ok()) else {
+                return (409, json_ct, json_bytes(&json!({"ok": false, "error": "no Portainer key is configured"})), false);
+            };
+            if !crate::containers::consume_grant(grant, &container, &action) {
+                return (403, json_ct, json_bytes(&json!({"ok": false, "error": "that grant has expired or was for something else"})), false);
+            }
+            match crate::portainer::action(&pa.url, &token, &container, &action, crate::portainer::GRACE_SECONDS) {
+                Ok(()) => {
+                    // Stopping here is a decision, not a fault: it stays quiet until it is started.
+                    if action == "stop" {
+                        crate::db::set_container_flag(&app.cfg.db_path, &app.cfg.node_id, &container, "intentional", true);
+                    } else if action == "start" {
+                        crate::db::set_container_flag(&app.cfg.db_path, &app.cfg.node_id, &container, "intentional", false);
+                    }
+                    (200, json_ct, json_bytes(&json!({"ok": true, "container": container, "action": action})), false)
+                }
+                Err(e) => {
+                    crate::db::save_container(&app.cfg.db_path, &app.cfg.node_id, &container, "unknown", &e);
+                    (500, json_ct, json_bytes(&json!({"ok": false, "error": e})), false)
+                }
+            }
+        }
         ("GET" | "HEAD", _) if normalized == "/api/discover/services" => {
             let entries = crate::catalog::load(None).map(|e| crate::catalog::for_this_platform(&e)).unwrap_or_default();
             let cfg = crate::config::load(Some(&crate::settings::target(&app.cfg)))
                 .unwrap_or_else(|_| app.cfg.clone());
             let monitored: Vec<String> = cfg.services.iter().map(|s| s.id.clone()).collect();
             let cands = crate::discover::candidates(&entries, "127.0.0.1", &monitored);
-            // Containers, when this machine knows where its Portainer is. They are offered through
-            // the same list as everything else, and adding one writes an ordinary service whose
-            // probe asks Portainer for that container's state.
-            let mut containers: Vec<Value> = Vec::new();
-            if let Some(pa) = cfg.portainer.as_ref() {
-                if let Some(tf) = pa.token_file.as_ref() {
-                    if let Ok(token) = crate::portainer::read_token(tf) {
-                        if let Ok(list) = crate::portainer::containers(&pa.url, &token) {
-                            for c in list {
-                                let id = format!("portainer:{}", c.name);
-                                if monitored.iter().any(|m| m == &id) {
-                                    continue;
-                                }
-                                containers.push(json!({
-                                    "id": id,
-                                    "name": c.name,
-                                    "group": "Containers",
-                                    "probe": "portainer",
-                                    "default_port": 0,
-                                    "detail": format!("{} — {}", c.image, c.state),
-                                }));
-                            }
-                        }
-                    }
-                }
-            }
+            // Containers are deliberately *not* offered here any more. They are children of the
+            // Portainer card, not services: offering them as cards put the same container on screen
+            // twice, and a container in the config is a container that outlives its own deletion.
             let bucket = |kind: &str| -> Vec<Value> {
                 cands
                     .iter()
@@ -1856,10 +2005,7 @@ fn route(
             };
             (200, json_ct, json_bytes(&json!({
                 "ok": true,
-                "available": bucket(crate::discover::CAND_AVAILABLE)
-                    .into_iter()
-                    .chain(containers)
-                    .collect::<Vec<Value>>(),
+                "available": bucket(crate::discover::CAND_AVAILABLE),
                 // Deliberately not reported: "not running" was every catalog entry that is not
                 // live, which reads as a list of what you have installed and is wrong — it is the
                 // catalog, not this machine. Only what answered is offered.
@@ -3586,9 +3732,12 @@ mod tests {
         // match arms themselves. This stays as a cheap smoke check on the literal.
         // 46: six Drive routes (status, connect, complete, cancel, disconnect, run now), all
         // session-gated by being absent from PUBLIC_ROUTES, which is the deliberate classification.
+        // 46 + five Portainer routes (the card, the key, a flag, a grant, an action), all
+        // session-gated by being absent from PUBLIC_ROUTES. None of them is public: the key one
+        // writes a credential and the action one stops containers.
         assert_eq!(
             DASHBOARD_ROUTES.len(),
-            46,
+            51,
             "a route was added; classify it deliberately"
         );
 

@@ -691,9 +691,13 @@ pub fn run(service: &crate::config::Service) -> Triple {
 /// The API call failing is `unavailable`, never `down`: a refused key or an unreachable Portainer
 /// says nothing about whether the container is running.
 fn probe_portainer(target: &str, token_file: &str) -> Triple {
-    let Some((base, name)) = target.split_once('|') else {
-        return result(STATE_UNAVAILABLE, "a portainer probe needs <url>|<container>", 0);
-    };
+    // An older config may still carry a `<url>|<container>` target. The suffix is ignored rather than
+    // rejected: containers are children of this card now, never services of their own, so the card
+    // reports Portainer's own health and the children report the containers.
+    let base = target.split('|').next().unwrap_or("").trim();
+    if base.is_empty() {
+        return result(STATE_UNAVAILABLE, "a portainer probe needs a URL", 0);
+    }
     if token_file.trim().is_empty() {
         return result(STATE_UNAVAILABLE, "no Portainer key is configured", 0);
     }
@@ -701,16 +705,8 @@ fn probe_portainer(target: &str, token_file: &str) -> Triple {
         Ok(t) => t,
         Err(e) => return result(STATE_UNAVAILABLE, &e, 0),
     };
-    match crate::portainer::containers(base, &token) {
-        Err(e) => result(STATE_UNAVAILABLE, &e, 0),
-        Ok(list) => match list.iter().find(|c| c.name == name) {
-            Some(c) if c.state.eq_ignore_ascii_case("running") => {
-                result(STATE_UP, &format!("{} running", c.image), 0)
-            }
-            Some(c) => result(STATE_DOWN, &format!("{} is {}", c.image, c.state), 0),
-            None => result(STATE_DOWN, "no such container", 0),
-        },
-    }
+    let (state, detail) = crate::portainer::fetch(base, &token).card();
+    result(state, &detail, 0)
 }
 
 #[cfg(test)]
