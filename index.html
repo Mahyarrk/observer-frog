@@ -5878,6 +5878,15 @@
         list.innerHTML = rows || '<p class="settings-hint">Portainer reports no containers.</p>';
       }
 
+      /// Ask the server for a new wave, then repaint. Without this the card keeps showing the
+      /// snapshot from up to 30 seconds ago, so a pin made in the Containers tab looked like it had
+      /// done nothing in the dropdown, and the buttons that a pin unlocks never appeared.
+      async function repollAndPaint() {
+        try { await api('/api/poll', { method: 'POST' }); } catch (_) { /* the next wave will do */ }
+        await fetchStatus(false);
+        loadContainers();
+      }
+
       /// Two steps and the password, because these act on real workloads.
       async function containerAction(name, act) {
         if (!window.confirm(`${act.toUpperCase()} ${name}\n\nThis acts on a real container.`)) return;
@@ -5887,8 +5896,7 @@
         if (!g || g.ok === false) { window.alert((g && g.error) || 'refused'); return; }
         const r = await api('/api/portainer/action', { method: 'POST', body: { container: name, action: act, grant: g.grant } });
         if (!r || r.ok === false) window.alert((r && r.error) || 'the action failed');
-        loadContainers();
-        fetchStatus(false);
+        await repollAndPaint();
       }
 
       document.addEventListener('click', async (e) => {
@@ -5900,7 +5908,7 @@
           if (label === null) return;
           const r = await api('/api/portainer/label', { method: 'POST', body: { container: real, label: label.trim() } });
           if (r && r.ok === false) window.alert(r.error || 'that did not save');
-          fetchStatus(false);
+          await repollAndPaint();
           return;
         }
         const t = e.target.closest('[data-cflag],[data-cact]');
@@ -5911,8 +5919,7 @@
           const on = !t.classList.contains('on');
           const r = await api('/api/portainer/flag', { method: 'POST', body: { container: name, flag: t.dataset.cflag, on } });
           if (r && r.ok === false) window.alert(r.error || 'that did not save');
-          loadContainers();
-          fetchStatus(false);
+          await repollAndPaint();
           return;
         }
         containerAction(name, t.dataset.cact);
