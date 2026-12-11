@@ -5882,7 +5882,9 @@
       /// snapshot from up to 30 seconds ago, so a pin made in the Containers tab looked like it had
       /// done nothing in the dropdown, and the buttons that a pin unlocks never appeared.
       async function repollAndPaint() {
-        try { await api('/api/poll', { method: 'POST' }); } catch (_) { /* the next wave will do */ }
+        // GET, not POST: /api/poll is a read that runs a wave, and a POST there answers 404 —
+        // which the catch below would have swallowed, leaving the card stale and the fix invisible.
+        try { await api('/api/poll'); } catch (_) { /* the next wave will do */ }
         await fetchStatus(false);
         loadContainers();
       }
