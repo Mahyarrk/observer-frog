@@ -1199,10 +1199,10 @@ Shipped so far:
 | 0.8.4 | Disk and certificate alerts, both off until asked for; a disk needs two marks so it cannot flap at the line; a certificate speaks at 21 days and again at 7 |
 | 0.8.5 | `observer-frog doctor` names what is wrong without changing it; `verify` proves a backup before the day it is needed; a service can carry its own poll interval |
 | 0.8.6 | Quiet hours on a schedule, silence without stopping the probes; the pause control moves onto the machine's own card and counts down to the second; a nightly copy of this install's archive in Google Drive, under the operator's own OAuth client |
-| 0.8.7 | Containers, read through Portainer and shown as children of its card; five distinguishable failure states instead of one vague "down"; start, stop and restart behind a password; Docker finally offered on Linux |
-| 0.8.8 | A container row stacks so its controls are reachable on a phone; containers take a display name; an open container list stays open across a poll; a renamed node finally shows its new name on its own card |
+| 0.8.7 | Containers, read through Portainer and shown as children of its card; five distinguishable failure states instead of one vague "down"; start, stop and restart behind a password; Docker finally offered on Linux; a container row stacks so its controls are reachable on a phone, takes a display name, and stays open across a poll; a renamed node finally shows its new name on its own card |
 
-**0.8.8 is the current release.** 344 tests, one source tree, three platforms, three published binaries.
+
+**0.8.7 is the current release.** 344 tests, one source tree, three platforms, three published binaries.
 
 Two dependency advisories were closed here and the details are worth keeping: `libsqlite3-sys` through
 `rusqlite` (CVE-2026-119375) and `crypto-bigint` through `p256` (RUSTSEC-2026-0387, timing
