@@ -3956,7 +3956,11 @@
                     <span class="caret">
                       <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"></polyline></svg>
                     </span>
-                    ${svc.children.length} sub-item${svc.children.length > 1 ? 's' : ''}
+                    ${svc.children.length} ${(svc.group === 'Containers')
+                      ? 'container' + (svc.children.length > 1 ? 's' : '')
+                      : 'sub-item' + (svc.children.length > 1 ? 's' : '')}
+                    <span style="color:var(--accent);font-weight:400">·</span>
+                    <span style="color:var(--text-muted);font-weight:400">${svc.children.filter(c => normalizeStatus(c.status) === 'up').length} running</span>
                   </summary>
                   <div class="children-list">${rows}</div>
                 </details>
