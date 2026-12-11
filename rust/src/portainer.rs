@@ -103,12 +103,16 @@ impl Fetch {
 static CACHE: Mutex<Option<(String, Instant, Fetch)>> = Mutex::new(None);
 
 fn agent() -> ureq::Agent {
+    agent_with(Duration::from_secs(6))
+}
+
+fn agent_with(timeout: Duration) -> ureq::Agent {
     let tls = rustls::ClientConfig::builder()
         .dangerous()
         .with_custom_certificate_verifier(std::sync::Arc::new(AcceptAny))
         .with_no_client_auth();
     ureq::AgentBuilder::new()
-        .timeout(Duration::from_secs(6))
+        .timeout(timeout)
         .tls_config(std::sync::Arc::new(tls))
         .build()
 }
@@ -319,7 +323,10 @@ pub fn action(base: &str, token: &str, container: &str, action: &str, grace: u32
     if token.trim().is_empty() {
         return Err("no Portainer key is configured".into());
     }
-    let agent = agent();
+    // A stop waits for the container to finish shutting down, and Portainer holds the request open
+    // while Docker does. With a six-second client timeout the request died first, the card reported
+    // a network error, and the action had already happened — a failure message for a success.
+    let agent = agent_with(Duration::from_secs(u64::from(grace) + 15));
     let endpoints = get(&agent, &format!("{base}/api/endpoints"), token)
         .map_err(|(code, b)| format!("Portainer answered {code}: {b}"))?;
     let parsed: serde_json::Value =
@@ -347,7 +354,43 @@ pub fn action(base: &str, token: &str, container: &str, action: &str, grace: u32
             let body = resp.into_string().unwrap_or_default();
             Err(format!("Portainer answered {code}: {}", body.trim().chars().take(160).collect::<String>()))
         }
-        Err(e) => Err(e.to_string()),
+        Err(e) => {
+            // The request may have died after Docker had already accepted it — a stop that takes
+            // longer than the client is willing to wait looks exactly like a failure, and isn't.
+            // Ask the container what it is doing now and let that decide.
+            if reached(base, token, container, action) {
+                Ok(())
+            } else {
+                Err(e.to_string())
+            }
+        }
+    }
+}
+
+/// Whether the container is in the state this action was asking for.
+fn reached(base: &str, token: &str, container: &str, action: &str) -> bool {
+    // The listing is cached for eight seconds for the poller's benefit; a question about what just
+    // happened must not be answered from that cache.
+    forget();
+    let Fetch::Listing(list) = fetch(base, token) else {
+        return false;
+    };
+    let Some(c) = list.iter().find(|c| c.name == container) else {
+        return false;
+    };
+    match action {
+        // A restart is "running" again, and Docker reports `restarting` while it is on its way there.
+        "start" | "restart" => c.is_running() || c.state.eq_ignore_ascii_case("restarting"),
+        "stop" => !c.is_running(),
+        _ => false,
+    }
+}
+
+/// Drop the listing cache. Used after an action, where the previous answer is the one we are trying
+/// to replace.
+pub fn forget() {
+    if let Ok(mut guard) = CACHE.lock() {
+        *guard = None;
     }
 }
 
