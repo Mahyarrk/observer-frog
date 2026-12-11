@@ -342,8 +342,25 @@ impl App {
             // poll, which re-sampled the boot-time list. That is the "0 services" flicker: 11, 0, 11.
             let live = crate::config::load(Some(&crate::settings::target(&self.cfg)))
                 .unwrap_or_else(|_| self.cfg.clone());
-            let rows = poller::sample_for(&live.services, None, &live.db_path, &live.node_id);
+            let mut rows = poller::sample_for(&live.services, None, &live.db_path, &live.node_id);
             let ts = now();
+            // The container half, or a manual refresh silently drops the children — the card came
+            // back from a poll with six rows missing, which is why a pin looked like it had done
+            // nothing and the buttons it unlocks never appeared. `false` for baseline: a manual
+            // refresh is not the start of this process, so a stop seen here is still news.
+            let dashboard_url = self
+                .notifier
+                .lock()
+                .ok()
+                .and_then(|n| n.as_ref().map(|x| x.dashboard_url().to_string()))
+                .unwrap_or_default();
+            let container_events =
+                crate::containers::wave(&live, &mut rows, false, ts, &dashboard_url);
+            if !container_events.is_empty() {
+                if let Some(n) = self.notifier.lock().unwrap().as_mut() {
+                    n.submit_events(container_events);
+                }
+            }
             let state_rows: Vec<state::Row> = rows
                 .iter()
                 .map(|r| state::Row {
