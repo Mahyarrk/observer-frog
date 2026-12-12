@@ -18,6 +18,7 @@ reach for later.
 **Using it**
 - [How a node works](#how-a-node-works)
 - [Adding a service](#adding-a-service)
+- [Containers, through Portainer](#containers-through-portainer)
 - [Services the catalog does not have](#services-the-catalog-does-not-have)
 - [Status codes](#status-codes)
 - [Pausing alerts](#pausing-alerts)
@@ -153,14 +154,13 @@ from source; after that it is fast.
 #### Reaching it from a phone
 
 A phone installing the web app needs an address it can dial, so change the bind from loopback to every
-interface in Settings → This Node → Network. There are three choices and they are the whole of the
+interface in Settings, then This Node, then Network. There are three choices and they are the whole of the
 `bind` key: loopback, `0.0.0.0`, or one specific address. A head with both a LAN and a tunnel address
 often wants the third.
 
 For push notifications you also need HTTPS with a certificate the phone trusts. See
 [Push on a phone](#push-on-a-phone).
 
----
 ---
 ## Update
 
@@ -208,7 +208,6 @@ and an existing value is read as written. An upgrade that re-enabled a route you
 your interval or rewrote a chosen value has taken a decision that was not its to make.
 
 ---
----
 ## Uninstall
 
 ```bash
@@ -235,10 +234,9 @@ the state directory holding the binary, the database and the keys. `--keep-data`
 elsewhere.
 
 ---
----
 ## Backup and restore
 
-Settings → Backup. Two buttons and no schedule, deliberately: the file contains the password hash, the
+The Backup tab in Settings. Two buttons and no schedule, deliberately: the file contains the password hash, the
 session secret, alert tokens, the TLS private key and the push key. **It is a password.** Anyone
 holding it can take this machine's place, so it is never written automatically and never sent anywhere.
 
@@ -265,7 +263,6 @@ archive claims.
 The database member is a `VACUUM INTO` snapshot rather than a plain copy, because a copy can catch a
 half-applied transaction.
 
----
 ---
 ## How a node works
 
@@ -340,10 +337,9 @@ A node that stops acting as head forgets every other machine: roster, history, e
 real unpairing, not a pause.
 
 ---
----
 ## Adding a service
 
-There is a catalog of 23 common self-hosted things, each with a default port and a signature that
+There is a catalog of 30 common self-hosted things, each with a default port and a signature that
 proves you are looking at it. The list is small on purpose: an entry is data, and a wrong entry costs
 more than a missing one.
 
@@ -355,7 +351,7 @@ observer-frog add 9router --port 20127   # you moved it off the default
 observer-frog add sonarr --instance 2    # a second copy
 ```
 
-Paste the block into `config.toml`, or use the same actions in Settings → Services, which probes the
+Paste the block into `config.toml`, or use the same actions in Settings, under Services, which probes the
 candidate before writing it. A running server picks the change up without a restart.
 
 When you override the port in that form, the **https** box beside it changes the scheme. A service
@@ -444,7 +440,6 @@ Put bare keys first. When a tail reports nothing, `observer-frog config` prints 
 the role it adds up to, which is the first thing to read.
 
 ---
----
 ## Containers, through Portainer
 
 Docker is not a probe. Reading its socket needs the docker group or a privileged container, and this
@@ -459,7 +454,7 @@ token_file = "/home/you/.config/observer-frog/portainer.key"
 ```
 
 The key is a file, never a value here, for the same reason the node token is: a config file with a
-secret in it is a config file that gets committed. Create one in Portainer under **My account →
+secret in it is a config file that gets committed. Create one in Portainer under **My account**, then
 Access tokens**, and `chmod 600` the file.
 
 Adding a container writes an ordinary service, so it gets the same card, the same pause and the same
@@ -592,10 +587,9 @@ removed from the roster keeps its 24 hours of raw rows until they expire; there 
 by hand.
 
 ---
----
 ## Notifications
 
-Configure them in Settings → Notifications. That tab exists only on a head, because the head already
+Configure them in the Notifications tab of Settings. That tab exists only on a head, because the head already
 sees every machine's services and a tail notifying too would duplicate every message.
 
 Routes are ntfy, a generic webhook, a Telegram bot, and push to an installed phone. Each has an enable
@@ -675,12 +669,11 @@ tab says so rather than leaving it to be discovered during an outage.
 
 #### The proxy setting
 
-Settings → Proxy collects an HTTP endpoint and a SOCKS endpoint. Alerts reach their servers through the
+The Proxy tab in Settings collects an HTTP endpoint and a SOCKS endpoint. Alerts reach their servers through the
 HTTP one. Off is the default on purpose: an alert routed through the tunnel it is watching goes quiet
 during exactly the outage you wanted to hear about. A loopback target is never proxied whatever the
 switch says.
 
----
 ---
 ## When a machine goes quiet
 
@@ -698,7 +691,7 @@ installs on both phone platforms, and once installed it receives notifications w
 
 | | Android (Chrome) | iOS (Safari) |
 |---|---|---|
-| How | browser offers "Install app", or menu → Add to Home screen | Share → Add to Home Screen |
+| How | browser offers "Install app", or the menu, then Add to Home screen | Share, then Add to Home Screen |
 | Then | open from the launcher | open from the Home Screen |
 | Push from a tab | works, but unreliable | not at all |
 
@@ -709,7 +702,7 @@ an uninstalled site loses its subscription more readily.
 
 #### Turning it on
 
-Settings → Notifications → Push to this phone → Enable notifications. That asks the browser for
+Settings, Notifications, Push to this phone, then Enable notifications. That asks the browser for
 permission from the click, subscribes through the service worker using the key the head generated on
 first use, and posts the subscription to the head, which validates the endpoint and both keys before
 storing it.
@@ -722,11 +715,11 @@ a subscription is still alive.
 #### The certificate
 
 Push needs HTTPS with a certificate the phone trusts. The product terminates TLS and never issues,
-renews or generates one; you import the pair in Settings → TLS with two file pickers.
+renews or generates one; you import the pair in the TLS tab of Settings with two file pickers.
 
 Both phones must trust the CA that signed the head's certificate. On iOS, install the root profile and
 then enable it under Certificate Trust Settings, which is a separate step people miss. On Android,
-Settings → Security → Encryption & credentials → Install a certificate → CA certificate.
+Settings, Security, Encryption and credentials, Install a certificate, then CA certificate.
 
 The CA has to be X.509 version 3 with `Basic Constraints: CA:TRUE`. iOS accepts a version 1 root with
 no extensions and Android silently refuses one, so it looks like the file does nothing. Check before
@@ -819,7 +812,6 @@ unless a tunnel is up. Predictable beats clever, and a link that sometimes works
 always points at the same place.
 
 ---
----
 ## Endpoints
 
 | path | purpose |
@@ -865,7 +857,6 @@ exists), public routes pass, then a missing session gets 401, then a session sti
 password gets 403 everywhere except changing it. The default password is not a way to read the
 dashboard.
 
----
 ---
 ## Design decisions
 
@@ -975,7 +966,6 @@ exists, so the row goes immediately: retrying burns the push service's patience 
 will never work. 401, 403, 429, 500 and transport failures keep the row, because deleting a device
 because a server had a bad minute is how a phone stops being notified without anyone noticing.
 
----
 ---
 ## Code map
 
@@ -1133,11 +1123,10 @@ embed the request URL and Telegram's bot token lives in that URL's path. The tok
 logging. Any future channel that puts a secret in a URL must do the same.
 
 ---
----
 ## Testing
 
 ```bash
-cd rust && cargo test        # 275 tests
+cd rust && cargo test        # 344 tests
 ```
 
 Every rule in the invariants table has a test named after it. One test does not check behaviour at all:
@@ -1166,7 +1155,10 @@ Also: never run `passwd` against a live config, never call an auth endpoint with
 (a real login attempt against a live install locks you out after five failures), and kill the child
 before deleting its directory.
 
----
+`rust/parity.py` compares this build against the frozen Python original on `python-v0.1`, field by
+field, with the volatile counters excluded. It is only useful against that branch; the two suites were
+never meant to be counted against each other.
+
 ---
 ## Roadmap and history
 
@@ -1216,7 +1208,7 @@ commits shipped without a version, which meant two different binaries both answe
 
 ### What 0.8.4 and 0.8.5 added
 
-**0.8.4 — the two things that could hurt silently.** Both were already measured and neither could
+**0.8.4, the two things that could hurt silently.** Both were already measured and neither could
 reach a phone: the disk percentage has been on every card since 0.7, and a certificate has turned its
 card amber at three weeks since 0.7.5.
 
@@ -1225,17 +1217,17 @@ card amber at three weeks since 0.7.5.
   five points below the alert and is clamped so it can never sit above it.
 - `cert_alert`, which speaks at **21 days and then at 7**, per service, reusing the daily cached read
   the probe already makes. Two messages, not a daily reminder, and only when a certificate gets
-  *worse* than the last thing said about it — a renewal is silent.
+  *worse* than the last thing said about it. A renewal is silent.
 - Both go through the same pause filter as an outage. That filter compared node ids against service
   tags once and silenced nothing, so a test asserts a machine pause holds these back too.
 
-**0.8.5 — diagnosable by someone who is not the author.**
+**0.8.5, diagnosable by someone who is not the author.**
 
-- `observer-frog doctor` — eight read-only checks. The one it exists for is which *process* holds the
+- `observer-frog doctor` runs eight read-only checks. The one it exists for is which *process* holds the
   dashboard port: a stale binary serving an old build answers every request identically to a correct
   one, and that question cost hours here. It also names a head with no report port, which is the fault
   that once made every head invisible to discovery.
-- `observer-frog verify <backup.tar>` — opens an archive, compares its schema against this binary,
+- `observer-frog verify <backup.tar>` opens an archive, compares its schema against this binary,
   prints row counts for the tables that carry history, and stops before writing anything. Exit 0
   restorable, 1 refused with a reason, 2 unreadable.
 - `every_s` per service. A `file_age` probe watching a nightly job does not need to run every 30
@@ -1245,7 +1237,7 @@ card amber at three weeks since 0.7.5.
 ### What 0.8.6 added
 
 **Quiet hours.** `[[quiet]]` windows, edited with two time fields and seven day toggles at the bottom
-of the Notifications tab — the shape of a phone alarm, because that is the mental model an operator
+of the Notifications tab, the shape of a phone alarm, because that is the mental model an operator
 already has. The whole set is written at once: a schedule is a list, and merging a list by key is how
 two windows quietly become one. A saved schedule takes effect without a restart, because the notifier
 is handed the fresh windows on the next wave.
@@ -1272,7 +1264,7 @@ loses its status reads as broken monitoring rather than as a deliberate silence.
 It counts **to the second**, off the timestamp the server returned rather than a client-side counter,
 so a reload mid-pause shows the truth instead of restarting. Rounding to whole minutes was wrong in a
 way that looked like a freeze: the chip sat on `42m` for sixty seconds at a time. Only the paused
-chips are rewritten each tick — redrawing the card would tear down an open popover every second.
+chips are rewritten each tick, because redrawing the card would tear down an open popover every second.
 
 **Google Drive.** A checkbox and a Connect button in the Backup tab. Connect runs the loopback consent
 on its own thread, because it blocks on a browser for up to five minutes and a synchronous route would
@@ -1290,7 +1282,7 @@ credentials.
 **The operator brings the OAuth client.** Google only grants Drive access to an application with a
 client id, so one has to exist; it must be the operator's. An earlier build shipped rclone's published
 client, which made the consent screen read "rclone" and left the feature at the mercy of another
-project's rate limits — and then their retirement of it. Both halves are now enforced rather than
+project's rate limits, and then their retirement of it. Both halves are now enforced rather than
 merely hidden: `Connect` returns 409 and the nightly checkbox is refused in `settings::apply` while no
 client is configured, because a schedule that cannot run is a promise the interface should not accept.
 The client id is public and is echoed back to fill the field; the secret never is, only whether one is
@@ -1317,7 +1309,7 @@ key, and a Portainer that was not running all used to be "no containers". They n
 | key refused | *Portainer refused the key* |
 | unreachable | *no answer from Portainer* |
 
-Containers render as `unknown` while the card carries the fault — never as six confident reds blaming
+Containers render as `unknown` while the card carries the fault, never as six confident reds blaming
 the containers for a dashboard being down.
 
 **Nothing is hardcoded.** No container names, no count, no compose project, no endpoint id (a real
@@ -1326,7 +1318,7 @@ install numbered its environment **6**, not 1). Actions are derived from the sta
 
 **Alerting.** One message per stop, cleared on recovery, never repeated on a timer. A crash loop is
 silenced for 30 minutes after the first message. A container that was already stopped when the process
-started is a baseline, not news — which is what keeps a reboot quiet.
+started is a baseline, not news, which is what keeps a reboot quiet.
 
 **Controls are three verbs and require the password again.** `kill` is not among them: `stop` already
 sends SIGKILL when its grace period expires, so a separate verb would only skip the grace. Stop and
@@ -1335,7 +1327,7 @@ thing this does better than Portainer's own UI. A grant is bound to one containe
 expires in 60 seconds, and is spent by its first use whatever the outcome.
 
 **Docker is a catalog entry on Linux.** It probes the process (`dockerd`), never the socket, and its
-green means *the engine is running* — it says nothing about the containers inside, which is what the
+green means *the engine is running*. It says nothing about the containers inside, which is what the
 Portainer card is for.
 
 ### Deliberately not doing
@@ -1984,7 +1976,7 @@ for that version:
 ### The 0.8.1 plan, kept for the reasoning
 
 The wizard shipped, and this is the plan that produced it. It is here rather than in a separate file
-because a plan in a second document drifts from the manual that describes what exists — and the
+because a plan in a second document drifts from the manual that describes what exists, and the
 reasoning behind the *shape* of the wizard (one executable, per-user, no elevation) is still the
 argument anyone proposing a change has to answer.
 
@@ -2276,7 +2268,7 @@ Then open `http://192.0.2.10:8770/` in the Mac's browser and sign in with the pa
 
 #### Step 4. Add a service so a probe actually runs
 
-In the dashboard: **Settings → Services**, and add **Syncthing** if it is not installed, or any service
+In the dashboard: **Settings**, under **Services**, and add **Syncthing** if it is not installed, or any service
 you actually run on that machine.
 
 **Expected:** the card appears and its state is either `up` or `down` with a real reason. A card stuck
@@ -2291,7 +2283,7 @@ offered on Windows.** That is the per-platform catalog working.
 
 This is the test the development spike could not do.
 
-1. Sign out of Windows (Start → your avatar → Sign out).
+1. Sign out of Windows (Start, your avatar, then Sign out).
 2. Sign back in.
 3. Wait about 30 seconds after the desktop appears, then on the Mac:
 
@@ -2338,12 +2330,12 @@ Also try **15 minutes** once, to confirm the timed pause still works and shows a
 
 This tests pairing, enrolment and reporting, which is most of what the product does.
 
-1. On the Surface dashboard: **Settings → This Node**, and set it to tail mode, pointing at your head.
+1. On the Surface dashboard: **Settings**, under **This Node**, and set it to tail mode, pointing at your head.
    The head's dashboard address is `https://192.0.2.1:8770` and its report port is `8771`.
-2. **Settings → Pairing → Scan**. **Expected:** the head appears in the list with a **Pair** button.
+2. **Settings**, then **Pairing**, then **Scan**. **Expected:** the head appears in the list with a **Pair** button.
 3. Click **Pair**. The button should change to `pairing…` and then something final. Nothing is a
    credential until you approve it.
-4. On the **head** (the Debian laptop dashboard), open **Settings → Pairing**. **Expected:** a pending
+4. On the **head** (the Debian laptop dashboard), open **Settings**, then **Pairing**. **Expected:** a pending
    request from the Surface with a tick and a cross. Click the **tick**.
 5. Back on the Surface, wait up to a minute, then check the head's dashboard.
 
@@ -2357,7 +2349,7 @@ request. This is the area where a Windows-only bug is most likely.
 
 #### Step 9. Head mode: Surface collects on its own
 
-1. On the Surface: **Settings → This Node**, set it to **head** (serving on, no head paired).
+1. On the Surface: **Settings**, under **This Node**, set it to **head** (serving on, no head paired).
 2. Restart the service so the change is clean:
 
 ```powershell

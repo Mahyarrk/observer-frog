@@ -315,7 +315,7 @@ impl App {
         }
         let mut card = cache.0.clone();
         // The name on the card is the operator's, not the kernel's. A node renamed to "DebianBox" kept
-        // reading "Mahyar-Linux" on its own card because that is what uname says — the same rule a
+        // reading its hostname on its own card, because that is what uname says. The same rule a
         // remote node's card already followed, applied here. `reported_name` keeps the truth visible.
         let (name, _, _) = node_meta(&self.cfg.db_path, &self.cfg.node_id);
         if !name.is_empty() {

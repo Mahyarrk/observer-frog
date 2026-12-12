@@ -6,7 +6,7 @@ open from my phone, so I wrote this.
 
 It watches the services you list, records when they go down and come back, keeps 30 days of uptime,
 and serves a web app you can install on your home screen. Installed, it sends notifications while the
-app is closed. One static binary, no runtime, about 8 MB resident, macOS and Linux.
+app is closed. One static binary, no runtime, about 8 MB resident, on macOS, Linux and Windows.
 
 It is not Uptime Kuma. Kuma monitors any URL, knows ninety notification services, and has 95,000
 stars for good reason. This exists because I wanted a single binary on machines where Docker is not an
@@ -22,7 +22,7 @@ seen. A check has to
 prove identity, not just that something answered on a port, so an HTTP probe can require a phrase in
 the response and a status code you choose.
 
-23 common self-hosted things are known by name, so adding Syncthing or Vaultwarden is one command and
+30 common self-hosted things are known by name, so adding Syncthing or Vaultwarden is one command and
 the right port and signature are already filled in. Anything else can be written by hand, including
 scheduled jobs with no port at all, which report in and go stale when they stop.
 
@@ -33,6 +33,20 @@ Alerts go out over ntfy, a webhook, Telegram, or push to an installed phone. A s
 reported once, not once per check. A burst of failures arrives as one message naming the machine and
 the time. A whole machine going quiet is its own alert, because silence and failure are different
 things and the dashboard says which one you have.
+
+Alerts can be paused on one machine for fifteen minutes, an hour, or until you resume it, and the
+probes keep running underneath so the uptime strip does not lie about the hours it was quiet. Quiet
+hours do the same on a schedule, which is what stops a nightly job from paging you at three in the
+morning. A disk that passes a threshold you set, and a certificate that is getting close to expiring,
+are both off by default and warn once per crossing.
+
+Containers are read through Portainer when you have one, because the dashboard runs as your own user
+and cannot read Docker's socket. The Portainer card lists what is running, each container gets a row
+with its own state, and start, stop and restart ask for your password again before they act. Pinning a
+container is what allows those buttons to exist, so an unpinned one cannot be stopped by a stray tap.
+
+`observer-frog doctor` answers what otherwise needs a shell: which process holds each port, whether
+the unit is running, whether the database opens, and how much time a certificate has left.
 
 Backup is one `.tar` holding the config, the database, the TLS pair and the push key. It is manual on
 purpose: that file contains your password hash and three private keys, so it is treated like a
@@ -130,7 +144,7 @@ values you set are left alone.
 
 ## Backup
 
-Settings → **Backup** writes one `.tar` with the config, the database, the TLS pair and the push key,
+The **Backup** tab in Settings writes one `.tar` with the config, the database, the TLS pair and the push key,
 and reads one back. Restoring refuses an archive without a database, or one from a newer schema, and
 copies the current database aside before writing anything.
 
@@ -142,6 +156,20 @@ it.
 Probe types, the config format, pairing, the certificate recipe, every endpoint, the design invariants,
 the code map and how to test against a live install are all in
 [docs/DOCUMENTATION.md](docs/DOCUMENTATION.md).
+
+## Google Drive needs your own OAuth client
+
+Drive is an API, and Google only grants API access to an application with a client id. This program
+does not ship one: an earlier version borrowed rclone's published client, which meant the consent
+screen carried rclone's name and the whole feature depended on someone else's rate limits, until
+they retired it.
+
+So you supply the client. Create a project at console.cloud.google.com, enable the Drive API, create
+an OAuth client of type **Desktop app**, and paste the id and secret into the Backup tab of Settings. It is a
+few minutes, once, and afterwards the sign-in screen carries your project's name.
+
+The upload code itself is [rclone-gdrive-rust](https://github.com/Mahyarrk/rclone-gdrive-rust), a
+small crate with no async runtime that does the four calls a backup needs.
 
 ## How this was built
 
@@ -156,20 +184,6 @@ it. I ran it against my own machines and reported what broke.
 The tests were written by the AI too, so they encode the same understanding that produced the code.
 Read the code before you trust it with anything that matters, and treat support as best-effort. The
 licence says no warranty, and here that is not boilerplate.
-
-## Google Drive needs your own OAuth client
-
-Drive is an API, and Google only grants API access to an application with a client id. This program
-does not ship one: an earlier version borrowed rclone's published client, which meant the consent
-screen carried rclone's name and the whole feature depended on someone else's rate limits — until
-they retired it.
-
-So you supply the client. Create a project at console.cloud.google.com, enable the Drive API, create
-an OAuth client of type **Desktop app**, and paste the id and secret into Settings → Backup. It is a
-few minutes, once, and afterwards the sign-in screen carries your project's name.
-
-The upload code itself is [rclone-gdrive-rust](https://github.com/Mahyarrk/rclone-gdrive-rust), a
-small crate with no async runtime that does the four calls a backup needs.
 
 ## Licence
 
