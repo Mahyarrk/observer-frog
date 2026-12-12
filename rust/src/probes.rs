@@ -576,7 +576,7 @@ pub fn run_with(service: &crate::config::Service, db_path: &std::path::Path) -> 
 /// enough and every poll between them costs nothing.
 const CERT_CACHE_S: i64 = 24 * 60 * 60;
 
-/// Add `cert expires in N days` to the detail, and degrade the card when it is close.
+/// Add `Cert Expires in : N Days` to the detail, and degrade the card when it is close.
 fn with_cert_expiry(
     service: &crate::config::Service,
     mut outcome: Triple,
@@ -603,14 +603,15 @@ fn with_cert_expiry(
             }
         },
     };
+    // Days, not hours: the number is read at a glance on a phone and anything longer is the first
+    // thing the clip eats. Placed *before* the probe detail for the same reason — it was appended
+    // last and truncated away exactly where the useful part began.
     let phrase = if days < 0 {
-        "cert expired".to_string()
-    } else if days == 0 {
-        "cert expires today".to_string()
+        "Cert Expired".to_string()
     } else {
-        format!("cert expires in {days} days")
+        format!("Cert Expires in : {days} Days")
     };
-    outcome.1 = clip(&format!("{} · {phrase}", outcome.1));
+    outcome.1 = clip(&format!("{phrase} · {}", outcome.1));
     // Three weeks out is when a renewal is a task rather than an emergency, and the card turns amber
     // so it is seen before it becomes one.
     if days <= 21 && outcome.0 == STATE_UP {
