@@ -18,9 +18,8 @@ answer". If the narrow question is yours, this is one file to install.
 Each service is checked by whichever probe fits it: HTTP with a signature phrase, a TCP connect, a
 host process, a file's age or a field inside a JSON file, or a pushed heartbeat from a job that has no
 port. A service can also name a network interface, which is how a kernel-side WireGuard tunnel is
-seen. A check has to
-prove identity, not just that something answered on a port, so an HTTP probe can require a phrase in
-the response and a status code you choose.
+seen. I care more about proving the thing is what it claims to be than about a port answering, so an
+HTTP check can ask for a phrase in the body and a status code you pick.
 
 30 common self-hosted things are known by name, so adding Syncthing or Vaultwarden is one command and
 the right port and signature are already filled in. Anything else can be written by hand, including
@@ -34,19 +33,19 @@ reported once, not once per check. A burst of failures arrives as one message na
 the time. A whole machine going quiet is its own alert, because silence and failure are different
 things and the dashboard says which one you have.
 
-Alerts can be paused on one machine for fifteen minutes, an hour, or until you resume it, and the
-probes keep running underneath so the uptime strip does not lie about the hours it was quiet. Quiet
-hours do the same on a schedule, which is what stops a nightly job from paging you at three in the
-morning. A disk that passes a threshold you set, and a certificate that is getting close to expiring,
-are both off by default and warn once per crossing.
+Alerts pause per machine, for fifteen minutes, an hour, or until you turn them back on. The probes
+keep running while they are paused, so the uptime strip still knows what happened in the hours nobody
+was being told. Quiet hours are the same idea against a clock, mostly so a job that exits at three in
+the morning stops waking me up. Disk thresholds and certificate expiry are off until you set them, and
+they speak once when the line is crossed rather than once per check.
 
-Containers are read through Portainer when you have one, because the dashboard runs as your own user
-and cannot read Docker's socket. The Portainer card lists what is running, each container gets a row
-with its own state, and start, stop and restart ask for your password again before they act. Pinning a
-container is what allows those buttons to exist, so an unpinned one cannot be stopped by a stray tap.
+Containers come in through Portainer, when there is one on the machine, because this runs as your own
+user and Docker's socket belongs to root. The Portainer card counts what is up, every container gets a
+row, and stop or restart asks for the dashboard password again before it touches anything. Only pinned
+containers get buttons, so a stray tap cannot reach one I did not choose.
 
-`observer-frog doctor` answers what otherwise needs a shell: which process holds each port, whether
-the unit is running, whether the database opens, and how much time a certificate has left.
+`observer-frog doctor` covers what I used to check by hand: which process holds each port, whether the
+unit is alive, whether the database opens, and how long the certificate has left.
 
 Backup is one `.tar` holding the config, the database, the TLS pair and the push key. It is manual on
 purpose: that file contains your password hash and three private keys, so it is treated like a
@@ -153,20 +152,20 @@ it.
 
 ## More
 
-Probe types, the config format, pairing, the certificate recipe, every endpoint, the design invariants,
-the code map and how to test against a live install are all in
-[docs/DOCUMENTATION.md](docs/DOCUMENTATION.md).
+The full manual is [docs/DOCUMENTATION.md](docs/DOCUMENTATION.md): probe types, the config file,
+pairing, the certificate recipe, every endpoint, and what I learned testing against a live install the
+hard way.
 
 ## Google Drive needs your own OAuth client
 
-Drive is an API, and Google only grants API access to an application with a client id. This program
-does not ship one: an earlier version borrowed rclone's published client, which meant the consent
-screen carried rclone's name and the whole feature depended on someone else's rate limits, until
-they retired it.
+Drive is an API, and Google only gives API access to an application with a client id. This program
+ships without one. An earlier build borrowed rclone's published client, which put rclone's name on my
+consent screen and left the whole feature at the mercy of their rate limits until they retired it, so
+that is gone.
 
-So you supply the client. Create a project at console.cloud.google.com, enable the Drive API, create
-an OAuth client of type **Desktop app**, and paste the id and secret into the Backup tab of Settings. It is a
-few minutes, once, and afterwards the sign-in screen carries your project's name.
+You supply the client. Make a project at console.cloud.google.com, turn on the Drive API, create an
+OAuth client of type **Desktop app**, and paste the id and secret into the Backup tab. Five minutes,
+once, and the sign-in screen is yours after that.
 
 The upload code itself is [rclone-gdrive-rust](https://github.com/Mahyarrk/rclone-gdrive-rust), a
 small crate with no async runtime that does the four calls a backup needs.
@@ -176,10 +175,10 @@ small crate with no async runtime that does the four calls a backup needs.
 The code was written by AI agents running Hermes Agent, under my direction. I did not type it, and I
 am not going to imply otherwise.
 
-I set the constraints that decide whether the result is any good: native install only, no container,
-one binary with independent `serve` and `report_to` settings rather than a mode switch, a catalog of
-known services rather than a free-form probe builder. I picked what to leave out, which was most of
-it. I ran it against my own machines and reported what broke.
+What I actually did was decide the shape: no container, native install, one binary that can serve and
+report at the same time instead of a mode switch, and a fixed catalog instead of a probe builder that
+lets you shoot yourself in the foot. I cut most of what the first drafts wanted. Then I ran it on my
+own machines and kept reporting what broke, which took longer than writing the first version.
 
 The tests were written by the AI too, so they encode the same understanding that produced the code.
 Read the code before you trust it with anything that matters, and treat support as best-effort. The
