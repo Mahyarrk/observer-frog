@@ -165,8 +165,18 @@ pub fn wave(
     // make so a configured key is never silent.
     match rows.iter_mut().find(|r| r["id"] == CARD_ID) {
         Some(row) => {
+            // The probe's detail already carries the certificate countdown for an https card. Keeping
+            // it and appending the container summary is the difference between one line that answers
+            // two questions and a line that silently drops one of them.
+            let existing = row["detail"].as_str().unwrap_or("").to_string();
+            let cert = existing.split('·').next().unwrap_or("").trim();
+            let merged = if cert.starts_with("Cert Expires") {
+                format!("{cert} · {detail}")
+            } else {
+                detail.clone()
+            };
             row["status"] = serde_json::json!(status);
-            row["detail"] = serde_json::json!(detail);
+            row["detail"] = serde_json::json!(crate::probes::clip(&merged));
             row["children"] = serde_json::json!(children);
         }
         None => rows.push(serde_json::json!({
