@@ -373,13 +373,16 @@ verify_contains = ""
         // here; neither does software nobody in the fleet has installed.
         let entries = load(None).unwrap();
         assert!(!entries.is_empty(), "catalog must not be empty");
-        assert!(entries.len() <= 40, "catalog drifted back into speculation: {}", entries.len());
+        // 41 after the eleven this machine runs. The ceiling moves when the fleet grows, not when a
+        // list looks short: the point is that nothing was added speculatively.
+        assert!(entries.len() <= 45, "catalog drifted back into speculation: {}", entries.len());
         let ids: Vec<&str> = entries.iter().map(|e| e.id.as_str()).collect();
         for expected in ["9router", "syncthing", "v2raya", "ntfy", "vocechat", "searxng", "vaultwarden", "docker", "ssh"] {
             assert!(ids.contains(&expected), "fleet service {expected} is missing from the catalog");
         }
-        // Absence is a feature: these were all speculative.
-        for gone in ["grafana", "prometheus", "postgres", "jellyfin", "frigate"] {
+        // Absence is a feature: these were all speculative. Jellyfin used to be on this list, and
+        // left it the day it was installed on the Miix. That is the only reason a name comes off.
+        for gone in ["grafana", "prometheus", "postgres", "frigate"] {
             assert!(!ids.contains(&gone), "{gone} is not run anywhere and should not be catalogued");
         }
     }

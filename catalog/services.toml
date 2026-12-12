@@ -1,4 +1,4 @@
-# observer-frog service catalog — data, not code.
+# observer-frog service catalog: data, not code.
 #
 # An entry is a *template*, never a service: `instantiate()` combines it with a host and port. The
 # default port is a hint for discovery, never an identity.
@@ -12,7 +12,7 @@
 # rather than shipped as a catalog default that nobody can find.
 #
 # Scope: recognisable third-party software only. A private script, cron job or one-off service
-# belongs in the user's own config — the catalog is a starting point, not a subscription.
+# belongs in the user's own config. The catalog is a starting point, not a subscription.
 
 [[catalog]]
 id = "9router"
@@ -43,8 +43,8 @@ name = "Hermes Desktop"
 group = "Agents"
 probe = "process"
 # The Electron shell's own executable, not the agents it runs. Matching the bare word "hermes"
-# caught eleven processes on one machine — the Python toolchain, the osascript bridge, the backend
-# — any one of which would make the card read up while the window was closed. This path fragment
+# caught eleven processes on one machine: the Python toolchain, the osascript bridge, the backend,
+# any one of which would make the card read up while the window was closed. This path fragment
 # matches exactly the bundle's main binary.
 process_match = "Hermes.app/Contents/MacOS/Hermes"
 notes = "The desktop app. Matched by its bundle path, because the plain name also matches the agent backend and the Python tooling it spawns. Windows and Linux builds use a different executable name and would need their own entry."
@@ -132,7 +132,7 @@ name = "Docker"
 group = "Containers"
 probe = "process"
 process_match = "docker"
-notes = "The engine, not the containers. On Linux that is dockerd, on macOS Docker Desktop's com.docker.backend; both carry the word, so one match serves both platforms. No socket is involved, which is the point: the observer runs as the operator's own user and cannot read /var/run/docker.sock. A green card means the daemon is running and says nothing about what is inside it — containers are the Portainer card's business."
+notes = "The engine itself. On Linux that is dockerd, on macOS Docker Desktop's com.docker.backend; both carry the word, so one match serves both platforms. No socket is involved, which is the point: the observer runs as the operator's own user and cannot read /var/run/docker.sock. A green card means the daemon is running and says nothing about what is inside it. Containers are the Portainer card's business."
 
 [[catalog]]
 id = "ntfy"
@@ -340,3 +340,127 @@ probe = "process"
 # A desktop application, not a server: it opens no socket, so there is no port and no page to sign.
 process_match = "obsidian"
 notes = "Desktop notes app. Matched by process because it has no listening port; reads as up whenever the application is open."
+
+# ---------------------------------------------------------------- added for 0.8.8
+#
+# Every signature below was read from a live service before it was written down. Where a product
+# cannot prove itself, the note says so instead of implying more than the probe checks.
+
+[[catalog]]
+id = "mosquitto"
+os = ["linux"]
+name = "Mosquitto"
+group = "Messaging"
+probe = "tcp"
+default_port = 1883
+notes = "MQTT broker. The check is a TCP connect, so it proves something is listening on 1883, not that the broker accepted a session. 9001 is the websocket listener and is off unless enabled."
+
+[[catalog]]
+id = "audiobookshelf"
+os = ["linux"]
+name = "Audiobookshelf"
+group = "Streaming"
+probe = "http"
+default_port = 13378
+verify_path = "/"
+verify_contains = "Audiobookshelf"
+notes = "Audiobook and podcast server. The login page names the product in its title, so the signature works before anyone signs in."
+
+[[catalog]]
+id = "filex"
+os = ["linux"]
+name = "Filex"
+group = "Tools"
+probe = "http"
+default_port = 5212
+verify_path = "/admin/"
+verify_contains = "filex"
+notes = "File manager. The root redirects to /admin/, whose page title is the product name."
+
+[[catalog]]
+id = "stalwart"
+os = ["linux"]
+name = "Stalwart"
+group = "Mail"
+probe = "http"
+default_port = 8080
+verify_path = "/"
+verify_contains = "stalwart"
+notes = "Mail server, watched on its admin port because that is the port that answers. The login page's own script carries `stalwart-ui` and `stalwart-brand-scheme`; those keys are the signature. A green card means the web UI answered. It does not mean mail is moving: SMTP 25 and IMAP 993 fail independently and this check will not see it."
+
+[[catalog]]
+id = "jellyfin"
+os = ["linux"]
+name = "Jellyfin"
+group = "Streaming"
+probe = "http"
+default_port = 8096
+verify_path = "/System/Info/Public"
+verify_contains = "Jellyfin Server"
+notes = "Media server. /System/Info/Public is public and names the product, the version and the machine, which makes it the cleanest identity check in this catalog. That endpoint also tells you whether the first-run wizard has been completed."
+
+[[catalog]]
+id = "n8n"
+os = ["linux"]
+name = "n8n"
+group = "Automation"
+probe = "http"
+default_port = 5678
+verify_path = "/"
+verify_contains = "n8n.io"
+notes = "Workflow automation. The editor's login page carries the project name in its title."
+
+[[catalog]]
+id = "qbittorrent"
+os = ["linux"]
+name = "qBittorrent"
+group = "Downloads"
+probe = "http"
+default_port = 8080
+verify_path = "/"
+verify_contains = "qBittorrent"
+notes = "Torrent client, web UI on 8080 by default. 8080 is also RomM's and Stalwart's default, so on a machine running more than one of them at least two need a port in their config. The BitTorrent port 6881 is not watched."
+
+[[catalog]]
+id = "romm"
+os = ["linux"]
+name = "RomM"
+group = "Game Servers"
+probe = "http"
+default_port = 8080
+verify_path = "/"
+verify_contains = "RomM"
+notes = "ROM library and emulation front end. Its default 8080 collides with qBittorrent and Stalwart; this install runs it on 3001. MariaDB 3306 and Redis 6379 are support services behind it and are not watched. The title is served by its nginx container, so the card proves the front end answered."
+
+[[catalog]]
+id = "radarr"
+os = ["linux"]
+name = "Radarr"
+group = "Media"
+probe = "http"
+default_port = 7878
+verify_path = "/"
+verify_contains = "Radarr"
+notes = "Film collection manager. The login page names itself in the title. Radarr and Sonarr share the same UI, so the title is what tells them apart."
+
+[[catalog]]
+id = "sonarr"
+os = ["linux"]
+name = "Sonarr"
+group = "Media"
+probe = "http"
+default_port = 8989
+verify_path = "/"
+verify_contains = "Sonarr"
+notes = "Series collection manager. Same UI as Radarr on a different port, and the title is the only thing distinguishing them."
+
+[[catalog]]
+id = "homeassistant"
+os = ["linux"]
+name = "Home Assistant"
+group = "Automation"
+probe = "http"
+default_port = 8123
+verify_path = "/manifest.json"
+verify_contains = "Home Assistant"
+notes = "Home automation. The root redirects to a login page and /api/ answers 401 until you authenticate, but /manifest.json is public and carries the product name, so the signature does not depend on being signed in."

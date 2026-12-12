@@ -339,7 +339,7 @@ real unpairing, not a pause.
 ---
 ## Adding a service
 
-There is a catalog of 30 common self-hosted things, each with a default port and a signature that
+There is a catalog of 41 common self-hosted things, each with a default port and a signature that
 proves you are looking at it. The list is small on purpose: an entry is data, and a wrong entry costs
 more than a missing one.
 
@@ -1192,9 +1192,10 @@ Shipped so far:
 | 0.8.5 | `observer-frog doctor` names what is wrong without changing it; `verify` proves a backup before the day it is needed; a service can carry its own poll interval |
 | 0.8.6 | Quiet hours on a schedule, silence without stopping the probes; the pause control moves onto the machine's own card and counts down to the second; a nightly copy of this install's archive in Google Drive, under the operator's own OAuth client |
 | 0.8.7 | Containers, read through Portainer and shown as children of its card; five distinguishable failure states instead of one vague "down"; start, stop and restart behind a password; Docker finally offered on Linux; a container row stacks so its controls are reachable on a phone, takes a display name, and stays open across a poll; a renamed node finally shows its new name on its own card |
+| 0.8.8 | Eleven more services known by name on Linux, each signed by something the product itself says: Jellyfin's public info endpoint, Home Assistant's manifest, and for Stalwart the keys its own login page writes into local storage |
 
 
-**0.8.7 is the current release.** 344 tests, one source tree, three platforms, three published binaries.
+**0.8.8 is the current release.** 344 tests, one source tree, three platforms, three published binaries.
 
 Two dependency advisories were closed here and the details are worth keeping: `libsqlite3-sys` through
 `rusqlite` (CVE-2026-119375) and `crypto-bigint` through `p256` (RUSTSEC-2026-0387, timing

@@ -21,7 +21,7 @@ port. A service can also name a network interface, which is how a kernel-side Wi
 seen. I care more about proving the thing is what it claims to be than about a port answering, so an
 HTTP check can ask for a phrase in the body and a status code you pick.
 
-30 common self-hosted things are known by name, so adding Syncthing or Vaultwarden is one command and
+41 common self-hosted things are known by name, so adding Syncthing or Vaultwarden is one command and
 the right port and signature are already filled in. Anything else can be written by hand, including
 scheduled jobs with no port at all, which report in and go stale when they stop.
 
