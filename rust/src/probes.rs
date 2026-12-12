@@ -369,6 +369,22 @@ pub fn probe_process(pattern: &str) -> Triple {
     probe_process_with(pattern, &self_exclusions())
 }
 
+/// Whether a command line matches a process pattern, where `a|b` means either.
+///
+/// The alternatives exist because one word was not enough: `docker` was chosen to cover `dockerd` on
+/// Linux and `com.docker.backend` on macOS in one entry, and it also matched `tini -- /docker-
+/// entrypoint.sh`, which is what a podman container's init looks like. A signature has to name the
+/// product, and when two platforms spell the product differently it needs two strings rather than a
+/// word they happen to share.
+pub fn matches_process(cmd: &str, pattern: &str) -> bool {
+    let hay = cmd.to_lowercase();
+    pattern
+        .split('|')
+        .map(|p| p.trim().to_lowercase())
+        .filter(|p| !p.is_empty())
+        .any(|needle| hay.contains(&needle))
+}
+
 fn probe_process_with(pattern: &str, excluded: &[u32]) -> Triple {
     use sysinfo::{ProcessRefreshKind, System, UpdateKind};
     let t0 = Instant::now();
@@ -379,14 +395,13 @@ fn probe_process_with(pattern: &str, excluded: &[u32]) -> Triple {
         true,
         ProcessRefreshKind::new().with_cmd(UpdateKind::Always).with_memory(),
     );
-    let needle = pattern.to_lowercase();
     for (pid, proc_) in sys.processes() {
         if excluded.contains(&pid.as_u32()) {
             continue;
         }
         let cmd = proc_.cmd().iter().map(|c| c.to_string_lossy()).collect::<Vec<_>>().join(" ");
         let cmd = if cmd.is_empty() { proc_.name().to_string_lossy().to_string() } else { cmd };
-        if cmd.to_lowercase().contains(&needle) {
+        if matches_process(&cmd, pattern) {
             return result(STATE_UP, &cmd, (t0.elapsed().as_millis()) as i64);
         }
     }
@@ -881,6 +896,21 @@ mod tests {
         assert_eq!(describe_expect(&(200..=299).collect::<Vec<_>>()), "200-299");
         assert_eq!(describe_expect(&[200, 301, 302]), "200,301,302");
         assert_eq!(describe_expect(&[401]), "401");
+    }
+
+    #[test]
+    fn a_process_pattern_can_name_two_platforms_and_must_not_match_a_lookalike() {
+        // The defect this exists for: `docker` matched `tini -- /docker-entrypoint.sh`, so a podman
+        // box grew a green Docker card for an engine it does not have.
+        assert!(matches_process("tini -- /docker-entrypoint.sh", "docker"));
+        assert!(!matches_process("tini -- /docker-entrypoint.sh", "dockerd|com.docker.backend"));
+        assert!(matches_process("/usr/bin/dockerd -H fd://", "dockerd|com.docker.backend"));
+        assert!(matches_process(
+            "/Applications/Docker.app/Contents/MacOS/com.docker.backend --helper",
+            "dockerd|com.docker.backend"
+        ));
+        assert!(!matches_process("/usr/bin/dockerd", "complicated|container"));
+        assert!(!matches_process("anything at all", ""), "an empty pattern matches nothing");
     }
 
     #[test]

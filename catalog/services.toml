@@ -131,7 +131,10 @@ os = ["linux", "macos"]
 name = "Docker"
 group = "Containers"
 probe = "process"
-process_match = "docker"
+# Two spellings, because one word was not enough: "docker" also matches `tini -- /docker-entrypoint.sh`,
+# which is what a podman container's init looks like, and that turned into a green Docker card on a
+# machine with no Docker on it.
+process_match = "dockerd|com.docker.backend"
 notes = "The engine itself. On Linux that is dockerd, on macOS Docker Desktop's com.docker.backend; both carry the word, so one match serves both platforms. No socket is involved, which is the point: the observer runs as the operator's own user and cannot read /var/run/docker.sock. A green card means the daemon is running and says nothing about what is inside it. Containers are the Portainer card's business."
 
 [[catalog]]
