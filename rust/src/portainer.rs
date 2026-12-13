@@ -312,9 +312,6 @@ fn fetch_uncached(base: &str, token: &str) -> Fetch {
 /// is the difference between a clean shutdown and an unplanned one.
 pub const GRACE_SECONDS: u32 = 30;
 
-/// Placeholder for the endpoint id, substituted once it has been read from the API.
-const ENDPOINT_SLOT: &str = "{endpoint}";
-
 /// Start, stop or restart one container, through Portainer's proxy to the Docker daemon.
 ///
 /// There is no `kill`: `stop` already ends in a SIGKILL when the grace period runs out, so a separate
