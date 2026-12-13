@@ -1195,7 +1195,7 @@ Shipped so far:
 | 0.8.8 | Eleven more services known by name on Linux, each signed by something the product itself says: Jellyfin's public info endpoint, Home Assistant's manifest, and for Stalwart the keys its own login page writes into local storage. A process check now has to name the engine: `docker` also matched a podman container's `docker-entrypoint.sh`, which put a green Docker card on a machine with none |
 
 
-**0.8.8 is the current release.** 344 tests, one source tree, three platforms, three published binaries.
+**0.8.8 is the current release.** 345 tests, one source tree, three platforms, three published binaries.
 
 Two dependency advisories were closed here and the details are worth keeping: `libsqlite3-sys` through
 `rusqlite` (CVE-2026-119375) and `crypto-bigint` through `p256` (RUSTSEC-2026-0387, timing
