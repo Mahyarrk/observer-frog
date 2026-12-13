@@ -1,4 +1,12 @@
+<p align="center">
+  <img src="icons/icon-192.png" width="88" alt="observer-frog">
+</p>
+
 # observer-frog
+
+<p align="center">
+  <img src="docs/screenshot.jpg" width="380" alt="The dashboard, showing one machine, its services and the uptime strip">
+</p>
 
 I run services across three machines and got tired of checking on them. SSH, then
 `systemctl status`, then trying to remember which port belongs to what. I wanted one page I could
