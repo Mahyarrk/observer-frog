@@ -1126,7 +1126,7 @@ logging. Any future channel that puts a secret in a URL must do the same.
 ## Testing
 
 ```bash
-cd rust && cargo test        # 344 tests
+cd rust && cargo test        # 345 tests
 ```
 
 Every rule in the invariants table has a test named after it. One test does not check behaviour at all:
@@ -1193,9 +1193,10 @@ Shipped so far:
 | 0.8.6 | Quiet hours on a schedule, silence without stopping the probes; the pause control moves onto the machine's own card and counts down to the second; a nightly copy of this install's archive in Google Drive, under the operator's own OAuth client |
 | 0.8.7 | Containers, read through Portainer and shown as children of its card; five distinguishable failure states instead of one vague "down"; start, stop and restart behind a password; Docker finally offered on Linux; a container row stacks so its controls are reachable on a phone, takes a display name, and stays open across a poll; a renamed node finally shows its new name on its own card |
 | 0.8.8 | Eleven more services known by name on Linux, each signed by something the product itself says: Jellyfin's public info endpoint, Home Assistant's manifest, and for Stalwart the keys its own login page writes into local storage |
+| 0.8.9 | A process check has to name the engine. `docker` also matched a podman container's `docker-entrypoint.sh`, which put a green Docker card on a machine with no Docker |
 
 
-**0.8.8 is the current release.** 344 tests, one source tree, three platforms, three published binaries.
+**0.8.9 is the current release.** 344 tests, one source tree, three platforms, three published binaries.
 
 Two dependency advisories were closed here and the details are worth keeping: `libsqlite3-sys` through
 `rusqlite` (CVE-2026-119375) and `crypto-bigint` through `p256` (RUSTSEC-2026-0387, timing
