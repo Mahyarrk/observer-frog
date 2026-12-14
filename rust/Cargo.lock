@@ -2379,6 +2379,7 @@ dependencies = [
 [[package]]
 name = "rclone-gdrive-rust"
 version = "0.1.0"
+source = "git+https://github.com/Mahyarrk/rclone-gdrive-rust?rev=662d9008ded0d51ef200a27e96dd2691eaa3c73c#662d9008ded0d51ef200a27e96dd2691eaa3c73c"
 dependencies = [
  "base64 0.22.1",
  "getrandom 0.2.17",
