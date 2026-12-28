@@ -467,3 +467,14 @@ default_port = 8123
 verify_path = "/manifest.json"
 verify_contains = "Home Assistant"
 notes = "Home automation. The root redirects to a login page and /api/ answers 401 until you authenticate, but /manifest.json is public and carries the product name, so the signature does not depend on being signed in."
+
+[[catalog]]
+id = "headscale"
+os = ["linux"]
+name = "Headscale"
+group = "Network"
+probe = "http"
+default_port = 8080
+verify_path = "/health"
+verify_contains = "\"status\":\"pass\""
+notes = "Self-hosted Tailscale control server. /health pings its database before answering {\"status\":\"pass\"}, so a green card means the control plane works and not merely that 8080 accepts connections. The config example listens on 127.0.0.1:8080; metrics (9090) and gRPC (50443) are separate loopback ports and Prometheus text rather than a signature. If you moved listen_addr, set the port to match."

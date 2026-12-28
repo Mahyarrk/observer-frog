@@ -339,7 +339,7 @@ real unpairing, not a pause.
 ---
 ## Adding a service
 
-There is a catalog of 41 common self-hosted things, each with a default port and a signature that
+There is a catalog of 42 common self-hosted things, each with a default port and a signature that
 proves you are looking at it. The list is small on purpose: an entry is data, and a wrong entry costs
 more than a missing one.
 
@@ -2173,14 +2173,14 @@ Some commands need an **Administrator PowerShell**, marked as such. Everything e
 On the **Mac**, the exe is built at:
 
 ```
-~/workspace/github/observer-frog/rust/target/x86_64-pc-windows-gnu/release/observer-frog.exe
+/Volumes/SSD/workspace/github/observer-frog/rust/target/x86_64-pc-windows-gnu/release/observer-frog.exe
 ```
 
 Copy it over the network (from the Mac):
 
 ```bash
 scp -i ~/.ssh/windows-box \
-  ~/workspace/github/observer-frog/rust/target/x86_64-pc-windows-gnu/release/observer-frog.exe \
+  /Volumes/SSD/workspace/github/observer-frog/rust/target/x86_64-pc-windows-gnu/release/observer-frog.exe \
   user@192.0.2.10:C:/Users/you/observer-frog.exe
 ```
 
