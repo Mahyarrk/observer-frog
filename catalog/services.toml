@@ -294,12 +294,10 @@ os = ["linux"]
 name = "Caddy"
 group = "Web"
 probe = "http"
-default_port = 2019
-verify_path = "/config/"
-# The admin API answers with its own configuration tree and no Server header, so the product name is
-# not available here. This signature is the envelope only its admin endpoint emits.
-verify_contains = "\"apps\""
-notes = "Web server and reverse proxy, checked at its admin endpoint: that proves Caddy itself is alive rather than one of the sites it happens to be serving."
+default_port = 80
+verify_path = "/"
+verify_contains = "Caddy"
+notes = "Web server and reverse proxy, checked on its HTTP port. Caddy names itself in the Server header and serves its own \"Caddy works!\" page until a site is configured, so the signature holds before and after you give it one. The admin API on 2019 is a separate listener, not this card's port."
 
 [[catalog]]
 id = "freshrss"
