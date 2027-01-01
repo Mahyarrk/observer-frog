@@ -182,6 +182,7 @@ pub fn instantiate(entry: &Entry, host: &str, port: Option<u16>, instance: &str)
                 group: entry.group.clone(),
                 contains: entry.verify_contains.clone(),
                 ports: p.to_string(),
+                timeout: crate::config::DEFAULT_PROBE_TIMEOUT,
                 ..Default::default()
             })
         }
@@ -194,6 +195,7 @@ pub fn instantiate(entry: &Entry, host: &str, port: Option<u16>, instance: &str)
                 name: entry.name.clone(),
                 group: entry.group.clone(),
                 ports: p.to_string(),
+                timeout: crate::config::DEFAULT_PROBE_TIMEOUT,
                 ..Default::default()
             })
         }
@@ -204,6 +206,7 @@ pub fn instantiate(entry: &Entry, host: &str, port: Option<u16>, instance: &str)
             name: entry.name.clone(),
             group: entry.group.clone(),
             iface: entry.iface.clone(),
+            timeout: crate::config::DEFAULT_PROBE_TIMEOUT,
             ..Default::default()
         }),
         other => Err(ConfigError(format!("{}: probe {other:?} cannot be instantiated from a catalog entry", entry.id))),
@@ -395,6 +398,7 @@ verify_contains = ""
         let e = by_id(&entries, "syncthing").expect("syncthing entry");
         let svc = instantiate(e, "127.0.0.1", None, "").unwrap();
         assert!(svc.target.starts_with("http://127.0.0.1:8384"), "got {}", svc.target);
+        assert!(svc.timeout > 0.0, "an instantiated service must carry a real timeout, got {}", svc.timeout);
 
         let svc2 = instantiate(e, "10.0.0.5", Some(9999), "2").unwrap();
         assert_eq!(svc2.id, "syncthing-2");

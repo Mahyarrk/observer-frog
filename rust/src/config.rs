@@ -95,6 +95,14 @@ impl fmt::Display for ConfigError {
 
 impl std::error::Error for ConfigError {}
 
+/// Seconds a probe may take when the config does not say otherwise.
+///
+/// Every way of building a Service must start from this value. `Service::default()` gives 0.0,
+/// which the HTTP probe clamps to 0.1 s — fine for a 200-byte health endpoint and a timeout for
+/// anything that redirects once (Audiobookshelf's login page, 100 KB) — and catalog instantiation
+/// used to take the default.
+pub const DEFAULT_PROBE_TIMEOUT: f64 = 2.0;
+
 #[derive(Debug, Clone, Default)]
 pub struct Service {
     pub id: String,
@@ -671,7 +679,7 @@ fn as_service(raw: &toml::Table, where_: &str) -> Result<Service, ConfigError> {
         contains: str_of(raw.get("contains")),
         field: str_of(raw.get("field")),
         max_age_s: int_of(raw.get("max_age_s")),
-        timeout: float_of(raw.get("timeout")).unwrap_or(2.0),
+        timeout: float_of(raw.get("timeout")).unwrap_or(DEFAULT_PROBE_TIMEOUT),
         ports: {
             let explicit = str_of(raw.get("ports"));
             if explicit.is_empty() { derived_port } else { explicit }
