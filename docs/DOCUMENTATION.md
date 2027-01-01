@@ -339,7 +339,7 @@ real unpairing, not a pause.
 ---
 ## Adding a service
 
-There is a catalog of 42 common self-hosted things, each with a default port and a signature that
+There is a catalog of 43 common self-hosted things, each with a default port and a signature that
 proves you are looking at it. The list is small on purpose: an entry is data, and a wrong entry costs
 more than a missing one.
 

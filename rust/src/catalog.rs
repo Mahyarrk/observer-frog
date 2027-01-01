@@ -373,11 +373,11 @@ verify_contains = ""
         // here; neither does software nobody in the fleet has installed.
         let entries = load(None).unwrap();
         assert!(!entries.is_empty(), "catalog must not be empty");
-        // 42 after the eleven this machine runs and the control server. The ceiling moves when the fleet grows, not when a
+        // 43 after the eleven this machine runs, the control server and the indexer. The ceiling moves when the fleet grows, not when a
         // list looks short: the point is that nothing was added speculatively.
         assert!(entries.len() <= 45, "catalog drifted back into speculation: {}", entries.len());
         let ids: Vec<&str> = entries.iter().map(|e| e.id.as_str()).collect();
-        for expected in ["9router", "syncthing", "v2raya", "ntfy", "vocechat", "searxng", "vaultwarden", "docker", "ssh", "headscale"] {
+        for expected in ["9router", "syncthing", "v2raya", "ntfy", "vocechat", "searxng", "vaultwarden", "docker", "ssh", "headscale", "prowlarr"] {
             assert!(ids.contains(&expected), "fleet service {expected} is missing from the catalog");
         }
         // Absence is a feature: these were all speculative. Jellyfin used to be on this list, and

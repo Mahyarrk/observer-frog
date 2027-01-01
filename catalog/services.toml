@@ -478,3 +478,14 @@ default_port = 8080
 verify_path = "/health"
 verify_contains = "\"status\":\"pass\""
 notes = "Self-hosted Tailscale control server. /health pings its database before answering {\"status\":\"pass\"}, so a green card means the control plane works and not merely that 8080 accepts connections. The config example listens on 127.0.0.1:8080; metrics (9090) and gRPC (50443) are separate loopback ports and Prometheus text rather than a signature. If you moved listen_addr, set the port to match."
+
+[[catalog]]
+id = "prowlarr"
+os = ["linux"]
+name = "Prowlarr"
+group = "Media"
+probe = "http"
+default_port = 9696
+verify_path = "/"
+verify_contains = "Prowlarr"
+notes = "Indexer manager for the *arr stack. The login page carries the product name in its title, which is what tells it apart from Radarr and Sonarr on the same default ports-style UI."

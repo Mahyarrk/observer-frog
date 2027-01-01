@@ -31,7 +31,7 @@ answer". If the narrow question is yours, this is one file to install.
   connect, a host process or a kernel interface, a file's age, a field inside a JSON file, or a
   heartbeat pushed by a job that has no port at all. A port answering is not proof that the right
   thing is behind it.
-- **42 services known by name.** Adding Syncthing or Vaultwarden is one command, with the right port
+- **43 services known by name.** Adding Syncthing or Vaultwarden is one command, with the right port
   and signature already filled in. Anything else is written by hand, including scheduled jobs that
   report in and go stale when they stop.
 - **A dashboard you can install.** Host CPU, memory, disk and uptime, a card per service with latency
