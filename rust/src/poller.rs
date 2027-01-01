@@ -86,8 +86,10 @@ impl Snapshot {
     ///
     /// Used by `process` probes, where the needle is the service's own process name.
     pub fn match_needle(&self, needle: &str) -> (bool, String, f64) {
-        let needle = needle.to_lowercase();
-        match self.rows.iter().find(|r| r.cmd_lower.contains(&needle)) {
+        // Go through the same matcher the fallback uses. A plain substring here meant a
+        // `dockerd|com.docker.backend` target — two names for two platforms — matched neither once
+        // this snapshot became the fast path, while `dockerd` alone did.
+        match self.rows.iter().find(|r| probes::matches_process(&r.cmd, needle)) {
             Some(r) => (true, r.cmd.clone(), r.rss_mb),
             None => (false, String::new(), 0.0),
         }
@@ -446,5 +448,36 @@ mod ram_tests {
         let _ = child.kill();
         let _ = child.wait();
         assert!(found, "the probe should have found the child: {detail}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn snap(cmd: &str) -> Snapshot {
+        Snapshot {
+            rows: vec![Proc {
+                pid: 1,
+                parent: None,
+                cmd_lower: cmd.to_lowercase(),
+                cmd: cmd.to_string(),
+                rss_mb: 1.0,
+            }],
+            ok: true,
+            excluded: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn an_alternation_in_a_process_target_matches_either_name() {
+        // dockerd is Linux's name, com.docker.backend macOS's, and the catalog names both with a
+        // pipe. A plain substring match here meant the target matched neither.
+        let linux = snap("/usr/bin/dockerd -H fd://");
+        assert!(linux.match_needle("dockerd|com.docker.backend").0, "linux engine name");
+        let mac = snap("/Applications/Docker.app/Contents/MacOS/com.docker.backend");
+        assert!(mac.match_needle("dockerd|com.docker.backend").0, "mac engine name");
+        let foreign = snap("tini -- /docker-entrypoint.sh");
+        assert!(!foreign.match_needle("dockerd|com.docker.backend").0, "a container init is not the engine");
     }
 }
